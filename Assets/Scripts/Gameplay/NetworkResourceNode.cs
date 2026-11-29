@@ -160,11 +160,16 @@ namespace RTS.Gameplay
             CaptureProgress.Value += teamCapturePower[soleTeam] * dt;
             if (CaptureProgress.Value >= 100f)
             {
-                if (OwnerPlayerId.Value != -1 && OwnerPlayerId.Value != soleTeam)
+                int prevOwner = OwnerPlayerId.Value;
+                if (prevOwner != -1 && prevOwner != soleTeam)
                     HasOutpost.Value = false;
 
                 OwnerPlayerId.Value = soleTeam;
                 CaptureProgress.Value = 0f;
+                CapturingPlayerId.Value = -1;
+                if (RTSMatchManager.Instance != null)
+                    RTSMatchManager.Instance.ServerAnnounce(MatchEventKind.NodeCaptured, soleTeam,
+                        (int)Type | ((prevOwner + 1) << 4), transform.position);
             }
         }
 
@@ -180,28 +185,31 @@ namespace RTS.Gameplay
         private void RefreshOverheadLabel()
         {
             if (OverheadText == null) return;
+            OverheadText.Priority = (IsSpecialContestNode.Value || IsShoreBoomNode.Value) ? 4 : (HasOutpost.Value ? 3 : 2);
+            OverheadText.MaxVisibleDistance = (IsSpecialContestNode.Value || IsShoreBoomNode.Value) ? 260f : 170f;
 
+            string resName = Type == ResourceType.Food ? "ERZAK" : Type == ResourceType.Timber ? "ODUN" : "ALTIN";
             string baseDesc;
             if (IsShoreBoomNode.Value)
             {
-                baseDesc = Type == ResourceType.GoldCoal ? $"SHORE SHIPWRECK ({YieldMultiplier.Value:F1}x Gold!)"
-                         : Type == ResourceType.Food ? $"SHORE FISHERY ({YieldMultiplier.Value:F1}x Food!)"
-                         : $"DRIFTWOOD COVE ({YieldMultiplier.Value:F1}x Wood!)";
+                baseDesc = Type == ResourceType.GoldCoal ? $"BATIK GEMİ: {resName} {YieldMultiplier.Value:F1}x"
+                         : Type == ResourceType.Food ? $"KIYI BALIKÇISI: {resName} {YieldMultiplier.Value:F1}x"
+                         : $"KÜTÜK KOYU: {resName} {YieldMultiplier.Value:F1}x";
             }
             else if (IsSpecialContestNode.Value)
             {
-                baseDesc = Type == ResourceType.Food ? "CONTEST OASIS (2x Drought)"
-                         : Type == ResourceType.GoldCoal ? "CONTEST COAL/GOLD (2x Winter)"
-                         : "CROWN TIMBER";
+                baseDesc = Type == ResourceType.Food ? "VAHA: ERZAK (Kuraklıkta 2x)"
+                         : Type == ResourceType.GoldCoal ? "KÖMÜR/ALTIN (Kışın 2x)"
+                         : "TAÇ ORMANI: ODUN";
             }
             else
             {
-                baseDesc = $"{Type} ({YieldMultiplier.Value:F1}x)";
+                baseDesc = $"{resName} {YieldMultiplier.Value:F1}x";
             }
 
             if (OwnerPlayerId.Value >= 0)
             {
-                string state = HasOutpost.Value ? $"[T{OwnerPlayerId.Value + 1} OUTPOST]" : $"[T{OwnerPlayerId.Value + 1} Claimed]";
+                string state = HasOutpost.Value ? $"[T{OwnerPlayerId.Value + 1} KAYNAK KAMPI]" : $"[T{OwnerPlayerId.Value + 1} bölgesi]";
                 Color c = Color.Lerp(RTSTeamColors.GetColor(OwnerPlayerId.Value), Color.white, 0.25f);
                 OverheadText.SetTextAndColor($"{state} {baseDesc}", c);
             }

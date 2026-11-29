@@ -16,6 +16,17 @@ namespace RTS.Gameplay
         private bool _settledInScoutPhase;
         private int _scoutWaypointIdx;
 
+        // ---- Army objective commitment (prevents "march halfway, turn around" flip-flopping) ----
+        private bool _hasObjective;
+        private Vector3 _objectivePos;
+        private AIActionIntent _objectiveIntent;
+        private Object _objectiveRef;          // NetworkResourceNode / NetworkBuilding / null (sub-event)
+        private float _objectiveSince;
+        private float _lastOrderTime = -99f;
+        private Vector3 _lastOrderPos;
+        private const float SwitchMargin = 35f;   // a new target must be clearly better to abandon the current one
+        private const float MinCommitSeconds = 14f;
+
         public RealtimeSkirmishAI(int teamId, AIArchetype archetype, int seed)
         {
             TeamId = teamId;
@@ -173,10 +184,11 @@ namespace RTS.Gameplay
             NetPlayerEconomyState ps = mgr.PlayersNet[TeamId];
             NetClimateState c = mgr.ClimateNet.Value;
 
-            if (ps.SupplyCap < mgr.Config.MaxSupplyCap && ps.CurrentSupply + 2.2f >= ps.SupplyCap)
+            bool deployed = myTH.CurrentTHState == TownHallState.Deployed;
+            if (deployed && ps.SupplyCap < mgr.Config.MaxSupplyCap && ps.CurrentSupply + 2.2f >= ps.SupplyCap &&
+                BaseLayoutPlanner.TryFindBuildSpot(myTH, BuildingType.NomadYurt, out Vector3 yurtSpot))
             {
-                Vector2 offset = Random.insideUnitCircle.normalized * 9.0f;
-                mgr.ServerTryConstructBuilding(TeamId, BuildingType.NomadYurt, myTH.transform.position + new Vector3(offset.x, 0f, offset.y));
+                mgr.ServerTryConstructBuilding(TeamId, BuildingType.NomadYurt, yurtSpot);
             }
 
             bool floodSoon = c.EarlyWarningActive && (ClimatePhase)c.NextPhase == ClimatePhase.Flood;
@@ -195,26 +207,33 @@ namespace RTS.Gameplay
                               (c.EarlyWarningActive && (ClimatePhase)c.NextPhase == ClimatePhase.WinterFreeze) ||
                               Archetype == AIArchetype.Highlander;
 
-            if (winterSoon && myTH.CurrentTHState == TownHallState.Deployed &&
-                !mgr.IsNearFriendlyHearth(TeamId, myTH.transform.position, 26f))
+            if (winterSoon && deployed &&
+                !mgr.IsNearFriendlyHearth(TeamId, myTH.transform.position, 26f) &&
+                BaseLayoutPlanner.TryFindBuildSpot(myTH, BuildingType.Hearth, out Vector3 hearthSpot))
             {
-                mgr.ServerTryConstructBuilding(TeamId, BuildingType.Hearth, myTH.transform.position + new Vector3(6.5f, 0f, -6.5f));
+                mgr.ServerTryConstructBuilding(TeamId, BuildingType.Hearth, hearthSpot);
             }
 
-            int warCamps = 0;
+            int warCamps = 0, towers = 0;
             for (int i = 0; i < NetworkBuilding.AllBuildings.Count; i++)
             {
                 var b = NetworkBuilding.AllBuildings[i];
-                if (b != null && b.OwnerTeamId.Value == TeamId && b.BType == BuildingType.WarCamp)
-                    warCamps++;
+                if (b == null || b.OwnerTeamId.Value != TeamId) continue;
+                if (b.BType == BuildingType.WarCamp) warCamps++;
+                else if (b.BType == BuildingType.Watchtower) towers++;
             }
 
             int desiredCamps = ps.SupplyCap >= 18 && ps.Timber > 85f ? 2 : 1;
-            if (warCamps < desiredCamps && myTH.CurrentTHState == TownHallState.Deployed)
-                mgr.ServerTryConstructBuilding(TeamId, BuildingType.WarCamp, myTH.transform.position + new Vector3(-8.5f, 0f, 5.5f));
+            if (warCamps < desiredCamps && deployed &&
+                BaseLayoutPlanner.TryFindBuildSpot(myTH, BuildingType.WarCamp, out Vector3 campSpot))
+                mgr.ServerTryConstructBuilding(TeamId, BuildingType.WarCamp, campSpot);
 
-            if ((Archetype == AIArchetype.Highlander || Archetype == AIArchetype.Warlord) && ps.Timber > 100f)
-                mgr.ServerTryConstructBuilding(TeamId, BuildingType.Watchtower, myTH.transform.position + new Vector3(9f, 0f, 9f));
+            // Previously unlimited and always at TH+(9,0,9): towers piled on top of each other
+            int maxTowers = Archetype == AIArchetype.Highlander ? 3 : 2;
+            if ((Archetype == AIArchetype.Highlander || Archetype == AIArchetype.Warlord) && ps.Timber > 100f &&
+                towers < maxTowers && deployed &&
+                BaseLayoutPlanner.TryFindBuildSpot(myTH, BuildingType.Watchtower, out Vector3 towerSpot))
+                mgr.ServerTryConstructBuilding(TeamId, BuildingType.Watchtower, towerSpot);
         }
 
         private void EvaluateUpgradesAndUnits(RTSMatchManager mgr, NetworkBuilding myTH)
@@ -294,129 +313,267 @@ namespace RTS.Gameplay
             {
                 mgr.ServerSetPlayerIntent(TeamId, AIActionIntent.EvacuatingFlood);
                 Vector3 highGround = IslandTerrainRuntime.Instance.FindNearestDryHighground(myArmy[0].transform.position);
-                InfantryFormationHelper.AssignFormationTargets(myArmy, highGround, myTH.transform.position);
+                SetObjective(mgr, AIActionIntent.EvacuatingFlood, highGround, null);
+                IssueOrder(myArmy, highGround, myTH, force: false);
                 return;
             }
 
+            // --- Home defence: only real threats. A single passing enemy Scout used to recall the WHOLE army.
+            int threats = 0;
+            Vector3 threatSum = Vector3.zero;
             for (int i = 0; i < NetworkUnit.AllUnits.Count; i++)
             {
                 var enemy = NetworkUnit.AllUnits[i];
-                if (enemy != null && enemy.IsSpawned && enemy.OwnerTeamId.Value != TeamId)
+                if (enemy == null || !enemy.IsSpawned || enemy.OwnerTeamId.Value == TeamId || enemy.IsScout.Value) continue;
+                float dSq = (enemy.transform.position - myTH.transform.position).sqrMagnitude;
+                if (dSq <= 32f * 32f)
                 {
-                    if ((enemy.transform.position - myTH.transform.position).sqrMagnitude <= 34f * 34f)
-                    {
-                        mgr.ServerSetPlayerIntent(TeamId, AIActionIntent.DefendingHome);
-                        InfantryFormationHelper.AssignFormationTargets(myArmy, enemy.transform.position, myTH.transform.position);
-                        return;
-                    }
+                    threats += dSq <= 16f * 16f ? 2 : 1; // units right on the camp count double
+                    threatSum += enemy.transform.position;
                 }
             }
+            if (threats >= 2)
+            {
+                Vector3 threatPos = threatSum / Mathf.Max(1, threats);
+                SetObjective(mgr, AIActionIntent.DefendingHome, threatPos, null);
+                IssueOrder(myArmy, threatPos, myTH, force: false);
+                return;
+            }
 
+            // --- Small army: expand around home only, regroup otherwise
             if (myArmy.Count < 4)
             {
+                NetworkResourceNode near = null;
+                float nearD = 55f * 55f;
                 for (int i = 0; i < NetworkResourceNode.AllNodes.Count; i++)
                 {
                     var n = NetworkResourceNode.AllNodes[i];
-                    if (n != null && n.OwnerPlayerId.Value != TeamId && !n.IsSubmerged() &&
-                        (n.transform.position - myTH.transform.position).sqrMagnitude <= 55f * 55f)
-                    {
-                        mgr.ServerSetPlayerIntent(TeamId, AIActionIntent.ExpandingNodes);
-                        InfantryFormationHelper.AssignFormationTargets(myArmy, n.transform.position, myTH.transform.position);
-                        return;
-                    }
+                    if (n == null || !n.IsSpawned || n.OwnerPlayerId.Value == TeamId || n.IsSubmerged()) continue;
+                    float dSq = (n.transform.position - myTH.transform.position).sqrMagnitude;
+                    if (dSq < nearD) { nearD = dSq; near = n; }
                 }
-                mgr.ServerSetPlayerIntent(TeamId, AIActionIntent.RegroupingLine);
-                InfantryFormationHelper.AssignFormationTargets(myArmy, myTH.transform.position + Vector3.forward * 6f, myTH.transform.position);
+                if (near != null)
+                {
+                    SetObjective(mgr, AIActionIntent.ExpandingNodes, near.transform.position, near);
+                    IssueOrder(myArmy, near.transform.position, myTH, force: false);
+                }
+                else
+                {
+                    Vector3 rally = myTH.transform.position + Vector3.forward * 6f;
+                    SetObjective(mgr, AIActionIntent.RegroupingLine, rally, null);
+                    IssueOrder(myArmy, rally, myTH, force: false);
+                }
                 return;
             }
+
+            // --- Pick the best candidate objective ---
+            int leaderId = mgr.EvaluateLeaderId();
+            Vector3 armyCenter = Vector3.zero;
+            for (int i = 0; i < myArmy.Count; i++) armyCenter += myArmy[i].transform.position;
+            armyCenter /= myArmy.Count;
 
             Vector3 bestTarget = IslandTerrainRuntime.Instance.GetZoneWorldCenter(MatchSimulator.CentralCrownZoneId);
             float bestScore = float.MinValue;
             AIActionIntent chosenIntent = AIActionIntent.ExpandingNodes;
-            int leaderId = mgr.EvaluateLeaderId();
+            Object chosenRef = null;
 
-            if ((SubEventType)c.ActiveSubEvent != SubEventType.None && !IslandTerrainRuntime.Instance.IsPositionSubmerged(c.SubEventWorldPos))
+            // Sub-events only once the herd / cache is actually on the map (not during the 26s "incoming" warning,
+            // which made armies abandon a half-finished march toward a spot where nothing existed yet)
+            NetworkSubEventActor actor = NetworkSubEventActor.ActiveInstance;
+            if ((SubEventType)c.ActiveSubEvent != SubEventType.None && !c.SubEventIsWarning && actor != null && actor.IsSpawned &&
+                !IslandTerrainRuntime.Instance.IsPositionSubmerged(actor.transform.position))
             {
-                float subScore = (Archetype == AIArchetype.Outrider || Archetype == AIArchetype.NomadKing) ? 115f : 86f;
-                subScore -= Vector3.Distance(myTH.transform.position, c.SubEventWorldPos) * 0.14f;
+                float subScore = ScoreSubEvent(myTH, actor.transform.position);
                 if (subScore > bestScore)
                 {
                     bestScore = subScore;
-                    bestTarget = c.SubEventWorldPos;
+                    bestTarget = actor.transform.position;
                     chosenIntent = AIActionIntent.ChasingSubEvent;
+                    chosenRef = actor;
                 }
             }
 
             for (int i = 0; i < NetworkResourceNode.AllNodes.Count; i++)
             {
                 var n = NetworkResourceNode.AllNodes[i];
-                if (n == null || !n.IsSpawned || n.IsSubmerged() || n.OwnerPlayerId.Value == TeamId)
-                    continue;
-                if (floodImminent && n.transform.position.y < IslandTerrainRuntime.HighPlateauY - 1.0f)
-                    continue;
-
-                float s = n.IsShoreBoomNode.Value ? 74f : (n.IsSpecialContestNode.Value ? 68f : 44f);
-                AIActionIntent nodeIntent = AIActionIntent.ExpandingNodes;
-
-                if (mgr.CurrentPhase == ClimatePhase.Drought && n.IsSpecialContestNode.Value && n.Type == ResourceType.Food)
+                if (!TryScoreNode(mgr, n, myTH, leaderId, floodImminent, out float sc, out AIActionIntent ni)) continue;
+                if (sc > bestScore)
                 {
-                    s += 42f;
-                    nodeIntent = AIActionIntent.ContestingOasis;
-                }
-                else if (mgr.CurrentPhase == ClimatePhase.WinterFreeze && n.IsSpecialContestNode.Value && n.Type == ResourceType.GoldCoal)
-                {
-                    s += 42f;
-                    nodeIntent = AIActionIntent.ContestingWinterCoal;
-                }
-                else if (mgr.CurrentPhase == ClimatePhase.Flood)
-                {
-                    nodeIntent = AIActionIntent.HoldingBridgeChoke;
-                }
-                else if (mgr.CurrentPhase == ClimatePhase.FloodRetreat2x && n.transform.position.y < IslandTerrainRuntime.HighPlateauY - 1.0f)
-                {
-                    s += 46f;
-                    nodeIntent = AIActionIntent.FertileValleyRush;
-                }
-
-                if (n.OwnerPlayerId.Value == leaderId && leaderId != TeamId)
-                {
-                    s += 38f;
-                    nodeIntent = AIActionIntent.PressuringLeader;
-                }
-
-                s -= Vector3.Distance(myTH.transform.position, n.transform.position) * 0.16f;
-                if (s > bestScore)
-                {
-                    bestScore = s;
+                    bestScore = sc;
                     bestTarget = n.transform.position;
-                    chosenIntent = nodeIntent;
+                    chosenIntent = ni;
+                    chosenRef = n;
                 }
             }
 
             for (int i = 0; i < NetworkBuilding.AllBuildings.Count; i++)
             {
                 var b = NetworkBuilding.AllBuildings[i];
-                if (b == null || !b.IsSpawned || b.OwnerTeamId.Value == TeamId || b.BType != BuildingType.TownHall)
-                    continue;
-                if (b.CurrentTHState != TownHallState.Deployed || (b.OwnerTeamId.Value == leaderId && myArmy.Count >= 8))
+                if (!TryScoreRaid(b, myTH, leaderId, myArmy.Count, out float rs, out AIActionIntent ri)) continue;
+                if (rs > bestScore)
                 {
-                    float raidScore = b.CurrentTHState != TownHallState.Deployed ? 108f : 78f;
-                    raidScore -= Vector3.Distance(myTH.transform.position, b.transform.position) * 0.15f;
-                    if (raidScore > bestScore)
+                    bestScore = rs;
+                    bestTarget = b.transform.position;
+                    chosenIntent = ri;
+                    chosenRef = b;
+                }
+            }
+
+            // --- Commitment: keep the current objective unless it's gone or something is CLEARLY better
+            if (_hasObjective && _objectiveIntent != AIActionIntent.DefendingHome && _objectiveIntent != AIActionIntent.RegroupingLine &&
+                _objectiveIntent != AIActionIntent.EvacuatingFlood)
+            {
+                if (TryRescoreCurrent(mgr, myTH, leaderId, floodImminent, myArmy.Count, out float currentScore, out Vector3 curPos))
+                {
+                    _objectivePos = curPos;
+                    // Already there / already capturing: finish the job
+                    float distToObj = Vector3.Distance(armyCenter, curPos);
+                    if (distToObj < 20f) currentScore += 40f;
+                    NetworkResourceNode curNode = _objectiveRef as NetworkResourceNode;
+                    if (curNode != null && curNode.CapturingPlayerId.Value == TeamId && curNode.CaptureProgress.Value > 1f)
+                        currentScore += 60f;
+
+                    bool young = Time.time - _objectiveSince < MinCommitSeconds;
+                    bool clearlyBetter = bestScore > currentScore + SwitchMargin + (young ? 25f : 0f);
+                    if (!clearlyBetter || _objectiveRef == chosenRef)
                     {
-                        bestScore = raidScore;
-                        bestTarget = b.transform.position;
-                        chosenIntent = b.CurrentTHState != TownHallState.Deployed
-                            ? AIActionIntent.RaidingEnemyCamp
-                            : AIActionIntent.PressuringLeader;
+                        if (myTH.CurrentTHState == TownHallState.Deployed)
+                            mgr.ServerSetPlayerIntent(TeamId, _objectiveIntent);
+                        IssueOrder(myArmy, curPos, myTH, force: false);
+                        return;
                     }
                 }
             }
 
+            SetObjective(mgr, chosenIntent, bestTarget, chosenRef);
             if (myTH.CurrentTHState == TownHallState.Deployed)
                 mgr.ServerSetPlayerIntent(TeamId, chosenIntent);
+            IssueOrder(myArmy, bestTarget, myTH, force: true);
+        }
 
-            InfantryFormationHelper.AssignFormationTargets(myArmy, bestTarget, myTH.transform.position);
+        // =====================================================================
+        // OBJECTIVE HELPERS
+        // =====================================================================
+
+        private float ScoreSubEvent(NetworkBuilding myTH, Vector3 pos)
+        {
+            float subScore = (Archetype == AIArchetype.Outrider || Archetype == AIArchetype.NomadKing) ? 115f : 86f;
+            return subScore - Vector3.Distance(myTH.transform.position, pos) * 0.14f;
+        }
+
+        private bool TryScoreNode(RTSMatchManager mgr, NetworkResourceNode n, NetworkBuilding myTH, int leaderId, bool floodImminent,
+                                  out float s, out AIActionIntent nodeIntent)
+        {
+            s = 0f;
+            nodeIntent = AIActionIntent.ExpandingNodes;
+            if (n == null || !n.IsSpawned || n.IsSubmerged() || n.OwnerPlayerId.Value == TeamId) return false;
+            if (floodImminent && n.transform.position.y < IslandTerrainRuntime.HighPlateauY - 1.0f) return false;
+
+            s = n.IsShoreBoomNode.Value ? 74f : (n.IsSpecialContestNode.Value ? 68f : 44f);
+
+            if (mgr.CurrentPhase == ClimatePhase.Drought && n.IsSpecialContestNode.Value && n.Type == ResourceType.Food)
+            {
+                s += 42f;
+                nodeIntent = AIActionIntent.ContestingOasis;
+            }
+            else if (mgr.CurrentPhase == ClimatePhase.WinterFreeze && n.IsSpecialContestNode.Value && n.Type == ResourceType.GoldCoal)
+            {
+                s += 42f;
+                nodeIntent = AIActionIntent.ContestingWinterCoal;
+            }
+            else if (mgr.CurrentPhase == ClimatePhase.Flood)
+            {
+                nodeIntent = AIActionIntent.HoldingBridgeChoke;
+            }
+            else if (mgr.CurrentPhase == ClimatePhase.FloodRetreat2x && n.transform.position.y < IslandTerrainRuntime.HighPlateauY - 1.0f)
+            {
+                s += 46f;
+                nodeIntent = AIActionIntent.FertileValleyRush;
+            }
+
+            if (n.OwnerPlayerId.Value == leaderId && leaderId != TeamId)
+            {
+                s += 38f;
+                nodeIntent = AIActionIntent.PressuringLeader;
+            }
+
+            s -= Vector3.Distance(myTH.transform.position, n.transform.position) * 0.16f;
+            return true;
+        }
+
+        private bool TryScoreRaid(NetworkBuilding b, NetworkBuilding myTH, int leaderId, int armyCount, out float raidScore, out AIActionIntent intent)
+        {
+            raidScore = 0f;
+            intent = AIActionIntent.PressuringLeader;
+            if (b == null || !b.IsSpawned || b.OwnerTeamId.Value == TeamId || b.BType != BuildingType.TownHall) return false;
+            if (!(b.CurrentTHState != TownHallState.Deployed || (b.OwnerTeamId.Value == leaderId && armyCount >= 8))) return false;
+
+            raidScore = b.CurrentTHState != TownHallState.Deployed ? 108f : 78f;
+            raidScore -= Vector3.Distance(myTH.transform.position, b.transform.position) * 0.15f;
+            intent = b.CurrentTHState != TownHallState.Deployed ? AIActionIntent.RaidingEnemyCamp : AIActionIntent.PressuringLeader;
+            return true;
+        }
+
+        private bool TryRescoreCurrent(RTSMatchManager mgr, NetworkBuilding myTH, int leaderId, bool floodImminent, int armyCount,
+                                       out float score, out Vector3 pos)
+        {
+            score = 0f;
+            pos = _objectivePos;
+            if (_objectiveRef == null) return false;
+
+            NetworkResourceNode node = _objectiveRef as NetworkResourceNode;
+            if (node != null)
+            {
+                pos = node.transform.position;
+                return TryScoreNode(mgr, node, myTH, leaderId, floodImminent, out score, out _);
+            }
+
+            NetworkBuilding hall = _objectiveRef as NetworkBuilding;
+            if (hall != null)
+            {
+                pos = hall.transform.position;
+                // A raid that's already rolling stays valid even if the caravan re-deploys
+                if (hall.IsSpawned && hall.OwnerTeamId.Value != TeamId)
+                {
+                    TryScoreRaid(hall, myTH, leaderId, Mathf.Max(armyCount, 8), out score, out _);
+                    return true;
+                }
+                return false;
+            }
+
+            NetworkSubEventActor actor = _objectiveRef as NetworkSubEventActor;
+            if (actor != null && actor.IsSpawned && !IslandTerrainRuntime.Instance.IsPositionSubmerged(actor.transform.position))
+            {
+                pos = actor.transform.position;
+                score = ScoreSubEvent(myTH, pos);
+                return true;
+            }
+            return false;
+        }
+
+        private void SetObjective(RTSMatchManager mgr, AIActionIntent intent, Vector3 pos, Object reference)
+        {
+            bool changed = !_hasObjective || _objectiveIntent != intent || _objectiveRef != reference ||
+                           (reference == null && (pos - _objectivePos).sqrMagnitude > 15f * 15f);
+            _objectivePos = pos;
+            if (!changed) return;
+
+            _hasObjective = true;
+            _objectiveIntent = intent;
+            _objectiveRef = reference;
+            _objectiveSince = Time.time;
+            mgr.ServerAnnounce(MatchEventKind.ArmyObjective, TeamId, (int)intent, pos);
+        }
+
+        /// <summary>Re-forming the line every 1.8s made armies stutter; only re-issue when the target moved or the line drifted.</summary>
+        private void IssueOrder(List<NetworkUnit> army, Vector3 target, NetworkBuilding myTH, bool force)
+        {
+            bool moved = (target - _lastOrderPos).sqrMagnitude > 6f * 6f;
+            bool stale = Time.time - _lastOrderTime > 9f;
+            if (!force && !moved && !stale) return;
+            _lastOrderPos = target;
+            _lastOrderTime = Time.time;
+            InfantryFormationHelper.AssignFormationTargets(army, target, myTH.transform.position);
         }
     }
 }

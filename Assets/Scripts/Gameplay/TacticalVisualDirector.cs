@@ -48,6 +48,11 @@ namespace RTS.Gameplay
                 _boltMat.SetColor("_BaseColor", new Color(1f, 0.92f, 0.45f));
 
             InitializeVectorRenderers();
+
+            // Battle readability layer (arrows, slashes, hit sparks, damage numbers, corpses, hotspots, kill feed)
+            if (GetComponent<BattleVFX>() == null) gameObject.AddComponent<BattleVFX>();
+            if (GetComponent<BattleFeedUI>() == null) gameObject.AddComponent<BattleFeedUI>();
+            if (GetComponent<MatchNarrator>() == null) gameObject.AddComponent<MatchNarrator>();
         }
 
         private void InitializeVectorRenderers()
@@ -104,6 +109,12 @@ namespace RTS.Gameplay
 
         public void SpawnProjectileVisual(Vector3 from, Vector3 to, Color tint, float arcHeight = 2.4f)
         {
+            if (BattleVFX.Instance != null)
+            {
+                BattleVFX.Instance.SpawnArrow(from, to, tint, arcHeight);
+                return;
+            }
+
             Transform tf;
             if (_boltPool.Count > 0)
             {

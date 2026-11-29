@@ -121,7 +121,23 @@ namespace RTS.Gameplay
         private float _attackCooldown;
         private bool _isLocallySelected;
 
+        // Battle readability (client visuals + server-side last-hit bookkeeping for the kill feed)
+        private UnitVisualAnimator _anim;
+        private int _lastAttackerTeam = -1;
+        private int _lastAttackerRole = -1; // -2 = Watchtower
+        private Vector3 _lastAttackerPos;
+        private int _lastHitCause;          // 0 melee, 1 ranged, 2 tower
+        private bool _deathSent;
+
         public UnitType Role => (UnitType)UnitRole.Value;
+        public UnitVisualAnimator VisualAnimator => _anim;
+
+        /// <summary>The currently visible body (Vanguard / Ranger / Raider-or-Scout steed).</summary>
+        public GameObject GetActiveVisualRoot()
+        {
+            if (IsScout.Value || Role == UnitType.Raider) return RaiderVisual;
+            return Role == UnitType.Ranger ? RangerVisual : VanguardVisual;
+        }
 
         public bool HasActiveMoveIndicator(out Vector3 dest)
         {
@@ -147,6 +163,15 @@ namespace RTS.Gameplay
                 if (OverheadText == null)
                     OverheadText = WorldBillboardLabel.Attach(transform, new Vector3(0f, 3.1f, 0f), "", Color.white, 0.15f);
             }
+            if (OverheadText != null)
+            {
+                OverheadText.MaxVisibleDistance = 120f; // far zoom = battle markers & foot discs, close zoom = labels
+                OverheadText.Priority = 1;
+            }
+
+            _anim = GetComponent<UnitVisualAnimator>();
+            if (_anim == null) _anim = gameObject.AddComponent<UnitVisualAnimator>();
+            _anim.Bind(this);
 
             if (IsServer)
             {
@@ -314,7 +339,7 @@ namespace RTS.Gameplay
                 Health.Value -= 28f * dt;
                 if (Health.Value <= 0f)
                 {
-                    NetworkObject.Despawn(true);
+                    ServerDie(drowned: true);
                     return;
                 }
 
@@ -397,10 +422,8 @@ namespace RTS.Gameplay
                             if (Role == UnitType.Ranger && (upgrades & LineUpgradeFlags.HighGroundVolley) != 0)
                                 dps *= 1.18f;
 
-                            if (Role == UnitType.Ranger)
-                                FireProjectileVisualRpc(transform.position, targetUnit.transform.position, OwnerTeamId.Value);
-
-                            targetUnit.ServerTakeDamage(dps, Role, transform.position);
+                            AttackFxRpc(transform.position, targetUnit.transform.position, OwnerTeamId.Value, false);
+                            targetUnit.ServerTakeDamage(dps, Role, transform.position, OwnerTeamId.Value);
                         }
                         return;
                     }
@@ -430,10 +453,8 @@ namespace RTS.Gameplay
                             if (Role == UnitType.Raider && (upgrades & LineUpgradeFlags.TorchRaid) != 0)
                                 dmg *= 1.30f;
 
-                            if (Role == UnitType.Ranger)
-                                FireProjectileVisualRpc(transform.position, targetBuilding.transform.position, OwnerTeamId.Value);
-
-                            targetBuilding.ServerTakeDamage(dmg, isRaiderAttack: Role == UnitType.Raider);
+                            AttackFxRpc(transform.position, targetBuilding.transform.position, OwnerTeamId.Value, true);
+                            targetBuilding.ServerTakeDamage(dmg, Role == UnitType.Raider, transform.position, OwnerTeamId.Value, (int)Role);
                         }
                         return;
                     }
@@ -495,11 +516,42 @@ namespace RTS.Gameplay
             _agent.speed = spd;
         }
 
+        // =====================================================================
+        // BATTLE FX RPCs (visual only — server decides, every client renders)
+        // =====================================================================
+
         [Rpc(SendTo.ClientsAndHost)]
-        private void FireProjectileVisualRpc(Vector3 from, Vector3 to, int teamId)
+        private void AttackFxRpc(Vector3 from, Vector3 to, int teamId, bool toBuilding)
         {
-            if (TacticalVisualDirector.Instance != null)
+            if (_anim != null) _anim.PlayAttack(to);
+            if (BattleVFX.Instance != null)
+                BattleVFX.Instance.PlayAttack(from, to, teamId, Role, IsScout.Value, toBuilding);
+            else if (Role == UnitType.Ranger && TacticalVisualDirector.Instance != null)
                 TacticalVisualDirector.Instance.SpawnProjectileVisual(from, to, RTSTeamColors.GetColor(teamId), 2.6f);
+        }
+
+        [Rpc(SendTo.ClientsAndHost)]
+        private void HitFxRpc(float damage, int flags, Vector3 attackerPos, int attackerRole, int attackerTeam)
+        {
+            if (BattleVFX.Instance != null)
+                BattleVFX.Instance.PlayUnitHit(this, damage, (HitFxFlags)flags, attackerPos, attackerRole, attackerTeam);
+        }
+
+        [Rpc(SendTo.ClientsAndHost)]
+        private void DeathFxRpc(Vector3 pos, int victimTeam, int victimRole, bool scout, int killerTeam, int killerRole, Vector3 killerPos, int cause)
+        {
+            if (BattleVFX.Instance != null)
+                BattleVFX.Instance.PlayUnitDeath(this, pos, victimTeam, victimRole, scout, killerTeam, killerRole, killerPos, cause);
+        }
+
+        private void ServerDie(bool drowned)
+        {
+            if (!IsServer || !IsSpawned || _deathSent) return;
+            _deathSent = true;
+            int cause = drowned ? 3 : _lastHitCause;
+            DeathFxRpc(transform.position, OwnerTeamId.Value, (int)Role, IsScout.Value,
+                       drowned ? -1 : _lastAttackerTeam, drowned ? -1 : _lastAttackerRole, _lastAttackerPos, cause);
+            NetworkObject.Despawn(true);
         }
 
         private float GetBaseDPS(LineUpgradeFlags upgrades)
@@ -576,11 +628,12 @@ namespace RTS.Gameplay
             return best;
         }
 
-        public void ServerTakeDamage(float incomingDamage, UnitType attackerRole, Vector3 attackerPos)
+        public void ServerTakeDamage(float incomingDamage, UnitType attackerRole, Vector3 attackerPos, int attackerTeam = -1, bool fromTower = false)
         {
-            if (!IsServer || !IsSpawned) return;
+            if (!IsServer || !IsSpawned || _deathSent) return;
 
             float mult = 1.0f;
+            bool blocked = false;
             if (attackerRole == UnitType.Vanguard && Role == UnitType.Raider)
                 mult *= 2.15f;
             else if (attackerRole == UnitType.Ranger && Role == UnitType.Vanguard)
@@ -599,12 +652,29 @@ namespace RTS.Gameplay
                     bool hasBrace = RTSMatchManager.Instance != null &&
                                     (RTSMatchManager.Instance.GetPlayerUpgrades(OwnerTeamId.Value) & LineUpgradeFlags.ShieldwallBrace) != 0;
                     mult *= hasBrace ? 0.62f : 0.76f;
+                    blocked = true;
                 }
             }
 
-            Health.Value -= incomingDamage * mult;
+            float dealt = incomingDamage * mult;
+            Health.Value -= dealt;
+
+            _lastAttackerTeam = attackerTeam;
+            _lastAttackerRole = fromTower ? -2 : (int)attackerRole;
+            _lastAttackerPos = attackerPos;
+            _lastHitCause = fromTower ? 2 : attackerRole == UnitType.Ranger ? 1 : 0;
+
+            HitFxFlags flags = HitFxFlags.None;
+            if (mult >= 1.6f) flags |= HitFxFlags.Counter;
+            else if (mult <= 0.6f && !blocked) flags |= HitFxFlags.Weak;
+            if (blocked) flags |= HitFxFlags.Blocked;
+            if (attackerRole == UnitType.Ranger && !fromTower && attackerPos.y > transform.position.y + 2.2f) flags |= HitFxFlags.HighGround;
+            if (fromTower) flags |= HitFxFlags.FromTower;
+            if (Health.Value <= 0f) flags |= HitFxFlags.Killing;
+            HitFxRpc(dealt, (int)flags, attackerPos, (int)attackerRole, attackerTeam);
+
             if (Health.Value <= 0f)
-                NetworkObject.Despawn(true);
+                ServerDie(drowned: false);
         }
 
         private bool IsScreenedByFriendlyVanguard()
@@ -632,18 +702,19 @@ namespace RTS.Gameplay
             int tNum = OwnerTeamId.Value + 1;
             Color teamCol = Color.Lerp(RTSTeamColors.GetColor(OwnerTeamId.Value), Color.white, 0.30f);
 
-            string roleName = IsScout.Value ? "SCOUT"
-                            : Role == UnitType.Vanguard ? "Kalkanli"
-                            : Role == UnitType.Ranger ? "Okcu"
-                            : "Akinci";
+            string roleName = IsScout.Value ? "Keşifçi"
+                            : Role == UnitType.Vanguard ? "Kalkanlı"
+                            : Role == UnitType.Ranger ? "Okçu"
+                            : "Akıncı";
 
+            OverheadText.Priority = IsFloodMired.Value ? 6 : 1;
             if (IsFloodMired.Value)
             {
-                OverheadText.SetTextAndColor($"[T{tNum}] {roleName}\n<< DROWNING! >>", new Color(1f, 0.32f, 0.28f));
+                OverheadText.SetTextAndColor($"[T{tNum}] {roleName}\n<< BOĞULUYOR! >>", new Color(1f, 0.32f, 0.28f));
             }
             else if (Role == UnitType.Vanguard && InShieldwallFormation.Value && !IsScout.Value)
             {
-                OverheadText.SetTextAndColor($"[T{tNum}] {roleName} [WALL]", teamCol);
+                OverheadText.SetTextAndColor($"[T{tNum}] {roleName} [DUVAR]", teamCol);
             }
             else
             {
@@ -675,6 +746,7 @@ namespace RTS.Gameplay
                 SelectionRing.SetActive(_isLocallySelected);
 
             RefreshOverheadLabel();
+            if (_anim != null) _anim.OnVisualsRefreshed();
         }
     }
 }

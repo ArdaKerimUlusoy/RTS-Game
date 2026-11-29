@@ -25,6 +25,12 @@ namespace RTS.Gameplay
         public NetworkVariable<Vector3> SyncedPos = new NetworkVariable<Vector3>();
         public NetworkVariable<Vector3> SyncedDestination = new NetworkVariable<Vector3>();
 
+        // Spectator readability: what this Town Hall / War Camp is training right now
+        public NetworkVariable<int> CraftQueueCount = new NetworkVariable<int>(0);
+        public NetworkVariable<int> CraftingRole = new NetworkVariable<int>(-1);
+        public NetworkVariable<float> CraftProgress = new NetworkVariable<float>(0f);
+        private float _currentCraftTotal = 1f;
+
         [Header("Visual Parts")]
         public Renderer[] TeamColoredRenderers;
         public GameObject DeployedVisualRoot;
@@ -40,6 +46,9 @@ namespace RTS.Gameplay
         private float _currentCraftTimer;
         private float _watchtowerFireCooldown;
         private bool _wasPackedVisual;
+        private int _lastAttackerTeam = -1;
+        private int _lastAttackerRole = -1;
+        private bool _destroyedSent;
 
         public BuildingType BType => (BuildingType)Kind.Value;
         public TownHallState CurrentTHState => (TownHallState)NomadState.Value;
@@ -78,6 +87,7 @@ namespace RTS.Gameplay
                 transform.position = SyncedPos.Value;
             }
 
+            ApplyLabelPriority();
             _wasPackedVisual = CurrentTHState != TownHallState.Deployed;
             OwnerTeamId.OnValueChanged += (_, __) => { RefreshTeamColors(); RefreshOverheadLabel(); };
             Kind.OnValueChanged += (_, __) => { RefreshTeamColors(); RefreshOverheadLabel(); };
@@ -343,9 +353,13 @@ namespace RTS.Gameplay
                 return false;
 
             if (_craftQueue.Count == 0)
+            {
                 _currentCraftTimer = trainSeconds;
+                _currentCraftTotal = Mathf.Max(0.1f, trainSeconds);
+            }
 
             _craftQueue.Enqueue(unitType);
+            ServerSyncCraftState();
             return true;
         }
 
@@ -364,11 +378,29 @@ namespace RTS.Gameplay
                 {
                     Vector2 jitter = Random.insideUnitCircle.normalized * 6.5f;
                     Vector3 spawnPos = transform.position + new Vector3(jitter.x, 0f, jitter.y);
-                    RTSMatchManager.Instance.ServerSpawnUnit(OwnerTeamId.Value, done, spawnPos);
+                    NetworkUnit fresh = RTSMatchManager.Instance.ServerSpawnUnit(OwnerTeamId.Value, done, spawnPos);
+                    RTSMatchManager.Instance.ServerAnnounce(MatchEventKind.UnitTrained, OwnerTeamId.Value, (int)done,
+                        fresh != null ? fresh.transform.position : spawnPos);
                     if (_craftQueue.Count > 0)
+                    {
                         _currentCraftTimer = RTSMatchManager.Instance.GetTrainTime(_craftQueue.Peek());
+                        _currentCraftTotal = Mathf.Max(0.1f, _currentCraftTimer);
+                    }
                 }
             }
+            ServerSyncCraftState();
+        }
+
+        private void ServerSyncCraftState()
+        {
+            int count = _craftQueue.Count;
+            if (CraftQueueCount.Value != count) CraftQueueCount.Value = count;
+            int role = count > 0 ? (int)_craftQueue.Peek() : -1;
+            if (CraftingRole.Value != role) CraftingRole.Value = role;
+            float prog = count > 0 ? Mathf.Clamp01(1f - _currentCraftTimer / _currentCraftTotal) : 0f;
+            // Quantised so we don't flood the network every frame
+            if (Mathf.Abs(CraftProgress.Value - prog) >= 0.04f || (prog == 0f && CraftProgress.Value != 0f))
+                CraftProgress.Value = prog;
         }
 
         private void ServerUpdateHearthAura(float dt)
@@ -406,8 +438,22 @@ namespace RTS.Gameplay
             if (bestTarget != null)
             {
                 FireTowerBoltVisualRpc(transform.position + Vector3.up * 4.8f, bestTarget.transform.position, OwnerTeamId.Value);
-                bestTarget.ServerTakeDamage(17f, UnitType.Ranger, transform.position);
+                bestTarget.ServerTakeDamage(17f, UnitType.Ranger, transform.position, OwnerTeamId.Value, fromTower: true);
             }
+        }
+
+        [Rpc(SendTo.ClientsAndHost)]
+        private void BuildingHitFxRpc(float damage, Vector3 attackerPos, bool raider, int attackerRole, int attackerTeam)
+        {
+            if (BattleVFX.Instance != null)
+                BattleVFX.Instance.PlayBuildingHit(this, damage, attackerPos, raider, attackerRole, attackerTeam);
+        }
+
+        [Rpc(SendTo.ClientsAndHost)]
+        private void BuildingDestroyedFxRpc(Vector3 pos, int ownerTeam, int kind, int killerTeam, int killerRole, bool flooded)
+        {
+            if (BattleVFX.Instance != null)
+                BattleVFX.Instance.PlayBuildingDestroyed(this, pos, ownerTeam, kind, killerTeam, killerRole, flooded);
         }
 
         [Rpc(SendTo.ClientsAndHost)]
@@ -419,7 +465,13 @@ namespace RTS.Gameplay
 
         public void ServerTakeDamage(float rawDamage, bool isRaiderAttack)
         {
-            if (!IsServer || !IsSpawned) return;
+            ServerTakeDamage(rawDamage, isRaiderAttack, transform.position, -1, -1);
+        }
+
+        /// <summary>Combat damage with attacker info (drives hit FX + kill feed). attackerTeam/Role = -1 for environment (flood).</summary>
+        public void ServerTakeDamage(float rawDamage, bool isRaiderAttack, Vector3 attackerPos, int attackerTeam, int attackerRole)
+        {
+            if (!IsServer || !IsSpawned || _destroyedSent) return;
 
             float mult = 1.0f;
             if (isRaiderAttack)
@@ -433,11 +485,26 @@ namespace RTS.Gameplay
                 mult *= 0.80f;
             }
 
-            Health.Value -= rawDamage * mult;
+            float dealt = rawDamage * mult;
+            Health.Value -= dealt;
+
+            if (attackerTeam >= 0)
+            {
+                _lastAttackerTeam = attackerTeam;
+                _lastAttackerRole = attackerRole;
+                // Per-frame flood damage is tiny; only real blows get an RPC
+                if (dealt >= 2f)
+                    BuildingHitFxRpc(dealt, attackerPos, isRaiderAttack, attackerRole, attackerTeam);
+            }
+
             if (Health.Value <= 0f)
             {
                 int deadOwner = OwnerTeamId.Value;
                 BuildingType deadType = BType;
+                _destroyedSent = true;
+                bool flooded = attackerTeam < 0 && IsWaterlogged.Value;
+                BuildingDestroyedFxRpc(transform.position, deadOwner, (int)deadType,
+                                       flooded ? -1 : _lastAttackerTeam, flooded ? -1 : _lastAttackerRole, flooded);
                 NetworkObject.Despawn(true);
 
                 if (deadType == BuildingType.TownHall && RTSMatchManager.Instance != null)
@@ -445,26 +512,43 @@ namespace RTS.Gameplay
             }
         }
 
+        private void ApplyLabelPriority()
+        {
+            if (OverheadText == null) return;
+            switch (BType)
+            {
+                case BuildingType.TownHall: OverheadText.Priority = 7; OverheadText.MaxVisibleDistance = 400f; break;
+                case BuildingType.WarCamp: OverheadText.Priority = 5; OverheadText.MaxVisibleDistance = 200f; break;
+                case BuildingType.Watchtower: OverheadText.Priority = 3; OverheadText.MaxVisibleDistance = 140f; break;
+                default: OverheadText.Priority = 2; OverheadText.MaxVisibleDistance = 120f; break;
+            }
+            if (IsWaterlogged.Value) OverheadText.Priority = 7;
+        }
+
         public void RefreshOverheadLabel()
         {
             if (OverheadText == null) return;
+            ApplyLabelPriority();
             int tNum = OwnerTeamId.Value + 1;
             Color teamCol = Color.Lerp(RTSTeamColors.GetColor(OwnerTeamId.Value), Color.white, 0.25f);
 
-            string typeStr = BType == BuildingType.TownHall ? "TOWN HALL"
-                           : BType == BuildingType.WarCamp ? "War Camp"
-                           : BType == BuildingType.NomadYurt ? "Yurt (+5)"
-                           : BType == BuildingType.Hearth ? "Hearth"
-                           : "Watchtower";
+            string typeStr = BType == BuildingType.TownHall ? "ANA KAMP"
+                           : BType == BuildingType.WarCamp ? "SAVAŞ KAMPI"
+                           : BType == BuildingType.NomadYurt ? "ÇADIR (+5 nüfus)"
+                           : BType == BuildingType.Hearth ? "OCAK (ısı + şifa)"
+                           : "GÖZCÜ KULESİ";
 
             if (IsWaterlogged.Value)
             {
-                string floodMsg = CurrentTHState != TownHallState.Deployed ? "FLOODED CARAVAN!" : "FLOODED - SINKING!";
+                string floodMsg = CurrentTHState != TownHallState.Deployed ? "KERVAN SULAR ALTINDA!" : "SEL BASTI - BATIYOR!";
                 OverheadText.SetTextAndColor($"[T{tNum}] {typeStr}\n<< {floodMsg} >>", new Color(1f, 0.35f, 0.28f));
             }
             else if (CurrentTHState != TownHallState.Deployed)
             {
-                OverheadText.SetTextAndColor($"[T{tNum}] CARAVAN ({CurrentTHState})", new Color(1f, 0.90f, 0.45f));
+                string st = CurrentTHState == TownHallState.Packing ? "toplanıyor"
+                          : CurrentTHState == TownHallState.Mobile ? "yolda"
+                          : "kuruluyor";
+                OverheadText.SetTextAndColor($"[T{tNum}] {typeStr} - GÖÇ: {st}", new Color(1f, 0.90f, 0.45f));
             }
             else
             {

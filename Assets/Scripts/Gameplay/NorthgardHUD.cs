@@ -44,6 +44,7 @@ namespace RTS.Gameplay
             public Image Bg;
             public Text HeaderText;
             public Text StatsText;
+            public Text ArmyText;
             public Text IntentText;
         }
         private readonly TeamCardUI[] _teamCards = new TeamCardUI[4];
@@ -201,7 +202,7 @@ namespace RTS.Gameplay
             _subEventPill = CreatePanel("SubEventAlertPill", _inGameRoot.transform, new Color(0.14f, 0.34f, 0.22f, 0.94f));
             SetRect(_subEventPill, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -110f), new Vector2(560f, 38f));
             _subEventText = CreateLabel(_subEventPill.transform, "MUFFALO MIGRATION", 14, FontStyle.Bold, TextAnchor.MiddleLeft, new Vector2(-52f, 0f), new Vector2(420f, 32f), new Color(1f, 0.94f, 0.68f));
-            CreateButton(_subEventPill.transform, "Focus", new Vector2(224f, 0f), new Vector2(92f, 28f), new Color(0.28f, 0.58f, 0.36f, 1f), 13, () =>
+            CreateButton(_subEventPill.transform, "Git", new Vector2(224f, 0f), new Vector2(92f, 28f), new Color(0.28f, 0.58f, 0.36f, 1f), 13, () =>
             {
                 if (RTSCameraController.Instance != null && RTSMatchManager.Instance != null)
                     RTSCameraController.Instance.FocusWorldPoint(RTSMatchManager.Instance.ClimateNet.Value.SubEventWorldPos);
@@ -214,30 +215,40 @@ namespace RTS.Gameplay
                 int teamIdx = i;
                 Color tCol = RTSTeamColors.GetColor(i);
                 GameObject card = CreatePanel($"TeamCard_{i}", _inGameRoot.transform, new Color(0.06f, 0.08f, 0.11f, 0.88f));
-                SetRect(card, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(14f, -12f - i * 96f), new Vector2(356f, 88f));
+                SetRect(card, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(14f, -12f - i * 112f), new Vector2(356f, 104f));
 
                 // Left Team Color Accent Stripe
                 GameObject stripe = CreatePanel("TeamStripe", card.transform, tCol);
                 SetRect(stripe, new Vector2(0f, 0f), new Vector2(0f, 1f), new Vector2(0f, 0.5f), Vector2.zero, new Vector2(7f, 0f));
 
-                Text header = CreateLabel(card.transform, $"T{i + 1} Warlord", 14, FontStyle.Bold, TextAnchor.MiddleLeft,
-                    new Vector2(-42f, 26f), new Vector2(240f, 22f), Color.Lerp(tCol, Color.white, 0.35f));
+                Text header = CreateLabel(card.transform, $"T{i + 1} Warlord", 13, FontStyle.Bold, TextAnchor.MiddleLeft,
+                    new Vector2(-46f, 36f), new Vector2(244f, 22f), Color.Lerp(tCol, Color.white, 0.35f));
+                header.supportRichText = true;
 
-                Text stats = CreateLabel(card.transform, "F:160  T:140  G:90  |  Pop 4/8", 12, FontStyle.Normal, TextAnchor.MiddleLeft,
-                    new Vector2(-12f, 2f), new Vector2(305f, 20f), new Color(0.88f, 0.91f, 0.94f));
+                Text stats = CreateLabel(card.transform, "", 12, FontStyle.Normal, TextAnchor.MiddleLeft,
+                    new Vector2(4f, 13f), new Vector2(336f, 20f), new Color(0.88f, 0.91f, 0.94f));
+                stats.supportRichText = true;
+                stats.horizontalOverflow = HorizontalWrapMode.Overflow;
 
-                Text intent = CreateLabel(card.transform, "Scouting Terrain & Nodes", 12, FontStyle.Italic, TextAnchor.MiddleLeft,
-                    new Vector2(-12f, -22f), new Vector2(305f, 20f), new Color(0.62f, 0.88f, 0.98f));
+                Text army = CreateLabel(card.transform, "", 12, FontStyle.Normal, TextAnchor.MiddleLeft,
+                    new Vector2(4f, -10f), new Vector2(336f, 20f), new Color(0.88f, 0.91f, 0.94f));
+                army.supportRichText = true;
+                army.horizontalOverflow = HorizontalWrapMode.Overflow;
+
+                Text intent = CreateLabel(card.transform, "", 12, FontStyle.Italic, TextAnchor.MiddleLeft,
+                    new Vector2(4f, -33f), new Vector2(336f, 20f), new Color(0.62f, 0.88f, 0.98f));
+                intent.supportRichText = true;
+                intent.horizontalOverflow = HorizontalWrapMode.Overflow;
 
                 // Quick Camera Jump Buttons: [Camp] & [Scout]
-                CreateButton(card.transform, "Camp", new Vector2(104f, 26f), new Vector2(54f, 22f), new Color(0.18f, 0.22f, 0.28f, 1f), 11, () =>
+                CreateButton(card.transform, "Kamp", new Vector2(104f, 36f), new Vector2(54f, 22f), new Color(0.18f, 0.22f, 0.28f, 1f), 11, () =>
                 {
                     NetworkBuilding th = RTSPlayerController.FindTeamTownHall(teamIdx);
                     if (th != null && RTSCameraController.Instance != null)
                         RTSCameraController.Instance.FocusWorldPoint(th.transform.position);
                 });
 
-                CreateButton(card.transform, "Scout", new Vector2(154f, 26f), new Vector2(42f, 22f), new Color(0.16f, 0.32f, 0.38f, 1f), 11, () =>
+                CreateButton(card.transform, "Ordu", new Vector2(154f, 36f), new Vector2(42f, 22f), new Color(0.16f, 0.32f, 0.38f, 1f), 11, () =>
                 {
                     FocusTeamScoutOrArmy(teamIdx);
                 });
@@ -247,6 +258,7 @@ namespace RTS.Gameplay
                     Bg = card.GetComponent<Image>(),
                     HeaderText = header,
                     StatsText = stats,
+                    ArmyText = army,
                     IntentText = intent
                 };
             }
@@ -372,7 +384,7 @@ namespace RTS.Gameplay
             ClimatePhase next = (ClimatePhase)c.NextPhase;
 
             _seasonHeaderBg.color = GetPhaseColor(cur);
-            _seasonTitleText.text = $"{FormatPhaseTitle(cur)}   •   {c.PhaseTimeRemaining:F0}s   (Sea Tier {c.PermanentWaterTier}/3)";
+            _seasonTitleText.text = $"{FormatPhaseTitle(cur)}   •   {c.PhaseTimeRemaining:F0} sn   (Deniz seviyesi {c.PermanentWaterTier}/3)";
 
             float pct = 1f - Mathf.Clamp01(c.PhaseTimeRemaining / Mathf.Max(1f, c.PhaseDuration));
             _seasonProgressFill.sizeDelta = new Vector2(596f * pct, 0f);
@@ -381,19 +393,19 @@ namespace RTS.Gameplay
             {
                 float pulse = 0.65f + 0.35f * Mathf.Sin(Time.unscaledTime * 7f);
                 _warningBannerBg.color = new Color(0.76f * pulse, 0.18f, 0.12f, 0.96f);
-                _warningBannerText.text = $"⚠ CRISIS IN {c.PhaseTimeRemaining:F0}s: {FormatPhaseTitle(next)}";
+                _warningBannerText.text = $"⚠ {c.PhaseTimeRemaining:F0} SN SONRA KRİZ: {FormatPhaseTitle(next)}";
             }
             else
             {
                 _warningBannerBg.color = new Color(0.13f, 0.16f, 0.21f, 0.95f);
-                _warningBannerText.text = $"Next Season Forecast: {FormatPhaseTitle(next)}";
+                _warningBannerText.text = $"Sıradaki mevsim: {FormatPhaseTitle(next)}";
             }
 
             SubEventType sub = (SubEventType)c.ActiveSubEvent;
             if (sub != SubEventType.None)
             {
                 if (!_subEventPill.activeSelf) _subEventPill.SetActive(true);
-                string state = c.SubEventIsWarning ? $"INCOMING {c.SubEventTimer:F0}s" : $"ACTIVE {c.SubEventTimer:F0}s";
+                string state = c.SubEventIsWarning ? $"{c.SubEventTimer:F0} sn sonra" : $"AKTİF {c.SubEventTimer:F0} sn";
                 _subEventText.text = $"★ {FormatSubEventName(sub)} ({state})";
             }
             else if (_subEventPill.activeSelf)
@@ -405,38 +417,145 @@ namespace RTS.Gameplay
             {
                 if (!_victoryBanner.activeSelf) _victoryBanner.SetActive(true);
                 AIArchetype arch = (AIArchetype)mgr.PlayersNet[c.WinnerPlayerId].Archetype;
-                _victoryText.text = $"TEAM {c.WinnerPlayerId + 1} ({arch}) CONQUERED THE ISLAND!";
+                _victoryText.text = $"T{c.WinnerPlayerId + 1} ({ArchetypeTr(arch)}) ADAYI FETHETTİ!";
+            }
+        }
+
+        private float _cardRefreshTimer;
+
+        private static string ArchetypeTr(AIArchetype a)
+        {
+            switch (a)
+            {
+                case AIArchetype.Warlord: return "Savaş Lordu";
+                case AIArchetype.Outrider: return "Akıncı Beyi";
+                case AIArchetype.Highlander: return "Dağlı";
+                case AIArchetype.NomadKing: return "Göçebe Han";
+                default: return a.ToString();
+            }
+        }
+
+        private static string IntentTr(AIActionIntent intent)
+        {
+            switch (intent)
+            {
+                case AIActionIntent.ScoutingIsland: return "Adayı keşfediyor, kamp yeri arıyor";
+                case AIActionIntent.ExpandingNodes: return "Kaynak bölgelerini ele geçiriyor";
+                case AIActionIntent.ContestingOasis: return "Ortadaki 2x VAHA için savaşıyor";
+                case AIActionIntent.ContestingWinterCoal: return "2x KÖMÜR bölgesi için savaşıyor";
+                case AIActionIntent.HoldingBridgeChoke: return "Köprüde kalkan duvarı tutuyor";
+                case AIActionIntent.FertileValleyRush: return "2x verimli vadiye koşuyor";
+                case AIActionIntent.ChasingSubEvent: return "Bonus olayı (sürü/kervan) kovalıyor";
+                case AIActionIntent.EvacuatingFlood: return "Selden kaçıyor, yükseğe taşınıyor";
+                case AIActionIntent.RaidingEnemyCamp: return "Düşman kampına baskın yapıyor!";
+                case AIActionIntent.PressuringLeader: return "Lidere karşı ortak saldırı";
+                case AIActionIntent.DefendingHome: return "Ana Kampı savunuyor";
+                case AIActionIntent.RegroupingLine: return "Ordusunu topluyor, hat kuruyor";
+                default: return intent.ToString();
+            }
+        }
+
+        private static string StateTr(TownHallState s)
+        {
+            switch (s)
+            {
+                case TownHallState.Deployed: return "Kamp kurulu";
+                case TownHallState.Packing: return "Kamp toplanıyor";
+                case TownHallState.Mobile: return "Kervan yolda";
+                default: return "Kamp kuruluyor";
             }
         }
 
         private void RefreshTeamCards()
         {
+            // Text rebuild is cheap but not free: 5 Hz is plenty for a broadcast card
+            _cardRefreshTimer -= Time.unscaledDeltaTime;
+            if (_cardRefreshTimer > 0f) return;
+            _cardRefreshTimer = 0.2f;
+
             RTSMatchManager mgr = RTSMatchManager.Instance;
             int myTeam = mgr.GetLocalPlayerTeamId();
+            int leader = mgr.EvaluateLeaderId();
+            SimBalanceConfig cfg = mgr.Config;
+            bool scoutPhase = mgr.CurrentPhase == ClimatePhase.ScoutSetup;
 
             for (int i = 0; i < 4 && i < mgr.PlayersNet.Count; i++)
             {
                 NetPlayerEconomyState p = mgr.PlayersNet[i];
                 TeamCardUI ui = _teamCards[i];
 
-                string roleTag = (i == myTeam) ? "YOU" : ((AIArchetype)p.Archetype).ToString();
+                string roleTag = (i == myTeam) ? "SEN" : ArchetypeTr((AIArchetype)p.Archetype);
                 NetworkBuilding th = RTSPlayerController.FindTeamTownHall(i);
-                string thTag = p.IsEliminated ? "ELIMINATED"
-                             : th != null ? $"{th.CurrentTHState} ({th.Health.Value:F0}HP)" : "No Camp";
+                string thTag = p.IsEliminated ? "ELENDİ"
+                             : th != null ? $"{StateTr(th.CurrentTHState)} {th.Health.Value:F0}HP" : "Kamp yok";
+                string crown = (!p.IsEliminated && i == leader && !scoutPhase) ? "  <color=#FFD36A>★LİDER</color>" : "";
+                ui.HeaderText.text = $"T{i + 1} {roleTag}  •  {thTag}{crown}";
 
-                ui.HeaderText.text = $"T{i + 1} {roleTag}  •  {thTag}";
                 if (p.IsEliminated)
                 {
-                    ui.StatsText.text = "Camp Destroyed";
-                    ui.IntentText.text = "Out of Match";
+                    ui.StatsText.text = "<color=#FF6A4C>Ana Kamp yıkıldı</color>";
+                    ui.ArmyText.text = "";
+                    ui.IntentText.text = "Oyun dışı";
                     continue;
                 }
 
-                string alert = p.IsStarving ? " [STARVING]" : (p.UpkeepReliefTimer > 0f ? " [MUFFALO BUFF]" : "");
-                ui.StatsText.text = $"F:{p.Food:F0}  T:{p.Timber:F0}  G:{p.GoldCoal:F0}  |  Pop {p.CurrentSupply:F0}/{p.SupplyCap}{alert}";
+                // Gross income per second (Town Hall trickle + outposts, same formulas as the server)
+                float inF = 0f, inT = 0f, inG = 0f;
+                if (!scoutPhase && th != null && th.CurrentTHState == TownHallState.Deployed)
+                {
+                    float scav = mgr.IsTeamUnderdog(i) ? 1.35f : 1f;
+                    inF += 1.6f * scav; inT += 1.5f * scav; inG += 1.35f * scav;
+                }
+                int outF = 0, outT = 0, outG = 0, zones = 0;
+                for (int n = 0; n < NetworkResourceNode.AllNodes.Count; n++)
+                {
+                    NetworkResourceNode node = NetworkResourceNode.AllNodes[n];
+                    if (node == null || !node.IsSpawned || node.OwnerPlayerId.Value != i) continue;
+                    zones++;
+                    if (!node.HasOutpost.Value) continue;
+                    if (node.Type == ResourceType.Food) outF++; else if (node.Type == ResourceType.Timber) outT++; else outG++;
+                    if (scoutPhase || node.IsSubmerged()) continue;
+                    float mult = mgr.ComputeNodeClimateMultiplier(i, node) * node.YieldMultiplier.Value;
+                    if (node.Type == ResourceType.Food) inF += cfg.BaseFoodYield * mult;
+                    else if (node.Type == ResourceType.Timber) inT += cfg.BaseTimberYield * mult;
+                    else inG += cfg.BaseGoldCoalYield * mult;
+                }
+
+                string alert = p.IsStarving ? "  <color=#FF5A3C>AÇLIK!</color>" : (p.UpkeepReliefTimer > 0f ? "  <color=#FFD36A>SÜRÜ BONUSU</color>" : "");
+                ui.StatsText.text =
+                    $"<color=#FFDB6B>Erzak</color> {p.Food:F0}<color=#8BE39A>+{inF:F1}</color>  " +
+                    $"<color=#8CE36B>Odun</color> {p.Timber:F0}<color=#8BE39A>+{inT:F1}</color>  " +
+                    $"<color=#FFB32E>Altın</color> {p.GoldCoal:F0}<color=#8BE39A>+{inG:F1}</color><color=#7A8590>/s</color>{alert}";
+
+                int v = 0, r = 0, a = 0;
+                for (int u = 0; u < NetworkUnit.AllUnits.Count; u++)
+                {
+                    NetworkUnit unit = NetworkUnit.AllUnits[u];
+                    if (unit == null || !unit.IsSpawned || unit.OwnerTeamId.Value != i || unit.IsScout.Value) continue;
+                    if (unit.Role == UnitType.Vanguard) v++; else if (unit.Role == UnitType.Ranger) r++; else a++;
+                }
+                ui.ArmyText.text =
+                    $"Ordu <b>{v + r + a}</b> <color=#7A8590>({p.CurrentSupply:F0}/{p.SupplyCap})</color>: " +
+                    $"<color=#FF9A5C>{v} Kalkanlı</color> <color=#9BE38A>{r} Okçu</color> <color=#FFD36A>{a} Akıncı</color>  " +
+                    $"<color=#7A8590>|</color> {zones} bölge, {outF + outT + outG} kamp";
+
+                string training = "";
+                int queued = 0;
+                for (int b = 0; b < NetworkBuilding.AllBuildings.Count; b++)
+                {
+                    NetworkBuilding bld = NetworkBuilding.AllBuildings[b];
+                    if (bld == null || !bld.IsSpawned || bld.OwnerTeamId.Value != i) continue;
+                    if (bld.CraftQueueCount.Value > 0)
+                    {
+                        queued += bld.CraftQueueCount.Value;
+                        if (training.Length == 0 && bld.CraftingRole.Value >= 0)
+                            training = BattleFeedUI.UnitName(bld.CraftingRole.Value, false);
+                    }
+                }
+                string trainStr = queued > 0 ? $"  <color=#9BE38A>· Üretim: {training}{(queued > 1 ? $" (+{queued - 1})" : "")}</color>" : "";
                 ui.IntentText.text = p.IsAI
-                    ? $"AI: {RTSTeamColors.FormatIntentLabel((AIActionIntent)p.IntentCode)}"
-                    : $"Upkeep {p.UpkeepMultiplier:F2}x  |  {(LineUpgradeFlags)p.UpgradesMask}";
+                    ? $"► {IntentTr((AIActionIntent)p.IntentCode)}{trainStr}"
+                    : $"Bakım {p.UpkeepMultiplier:F2}x{trainStr}";
             }
         }
 
@@ -579,12 +698,12 @@ namespace RTS.Gameplay
         {
             switch (p)
             {
-                case ClimatePhase.ScoutSetup: return "00 SCOUT & NOMAD SETUP";
-                case ClimatePhase.Temperate: return "ILIMAN / TEMPERATE";
-                case ClimatePhase.Drought: return "01 KURAKLIK / DROUGHT";
-                case ClimatePhase.WinterFreeze: return "02 KIS VE DON / WINTER";
-                case ClimatePhase.Flood: return "03 SEL / ISLAND FLOOD";
-                case ClimatePhase.FloodRetreat2x: return "2x FERTILE VALLEY RUSH";
+                case ClimatePhase.ScoutSetup: return "00 KEŞİF VE KURULUM";
+                case ClimatePhase.Temperate: return "ILIMAN DÖNEM";
+                case ClimatePhase.Drought: return "01 KURAKLIK";
+                case ClimatePhase.WinterFreeze: return "02 KIŞ VE DON";
+                case ClimatePhase.Flood: return "03 SEL";
+                case ClimatePhase.FloodRetreat2x: return "SEL ÇEKİLDİ: VADİLER 2x";
                 default: return p.ToString();
             }
         }
@@ -593,9 +712,9 @@ namespace RTS.Gameplay
         {
             switch (s)
             {
-                case SubEventType.MuffaloMigration: return "MUFFALO MIGRATION";
-                case SubEventType.FrozenCaravan: return "FROZEN CARAVAN";
-                case SubEventType.HighTideDriftwood: return "HIGH-TIDE DRIFTWOOD";
+                case SubEventType.MuffaloMigration: return "MUFFALO SÜRÜSÜ: bonus Erzak";
+                case SubEventType.FrozenCaravan: return "DONMUŞ KERVAN: bonus Altın";
+                case SubEventType.HighTideDriftwood: return "SÜRÜKLENEN KÜTÜK: bonus Odun";
                 default: return s.ToString();
             }
         }

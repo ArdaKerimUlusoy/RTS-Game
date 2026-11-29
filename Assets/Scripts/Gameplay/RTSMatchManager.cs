@@ -42,6 +42,7 @@ namespace RTS.Gameplay
         private int _climateCycleIdx;
         private float _subEventCooldown = 78f;
         private bool _matchInitialized;
+        private int _lastHarvestAnnouncedTeam = -1;
 
         // ~20-Minute Paced Season Sequence: Temperate breathing windows between Major Crisis Waves!
         private readonly ClimatePhase[] _climateSequence =
@@ -112,6 +113,11 @@ namespace RTS.Gameplay
         {
             if (!IsServer || !_matchInitialized) return;
             if (_clientToTeam.ContainsKey(clientId)) return;
+
+            // BUGFIX: the Host's own connect callback arrives AFTER InitializeServerMatch().
+            // In "Watch 4 AI" mode the host is a spectator, so it must NOT steal an AI slot
+            // (previously it converted T1 into an uncontrolled "human" team that never played).
+            if (clientId == Unity.Netcode.NetworkManager.ServerClientId) return;
 
             // Convert the next available AI slot into a Human Multiplayer slot!
             for (int i = 0; i < PlayersNet.Count; i++)
@@ -277,6 +283,24 @@ namespace RTS.Gameplay
             return unit;
         }
 
+        // =====================================================================
+        // SPECTATOR NARRATION: server tells every client "what just happened"
+        // (training, construction, captures, outposts, upgrades, migrations...)
+        // =====================================================================
+
+        public void ServerAnnounce(MatchEventKind kind, int teamId, int arg, Vector3 worldPos)
+        {
+            if (!IsServer || !IsSpawned) return;
+            AnnounceRpc((int)kind, teamId, arg, worldPos);
+        }
+
+        [Rpc(SendTo.ClientsAndHost)]
+        private void AnnounceRpc(int kind, int teamId, int arg, Vector3 worldPos)
+        {
+            if (MatchNarrator.Instance != null)
+                MatchNarrator.Instance.OnMatchEvent((MatchEventKind)kind, teamId, arg, worldPos);
+        }
+
         public void ServerSetPlayerIntent(int teamId, AIActionIntent intent)
         {
             if (!IsServer || teamId < 0 || teamId >= PlayersNet.Count) return;
@@ -371,6 +395,7 @@ namespace RTS.Gameplay
 
                             c.ActiveSubEvent = (int)SubEventType.None;
                             _subEventCooldown = 78f;
+                            _lastHarvestAnnouncedTeam = -1;
                         }
                     }
                 }
@@ -451,6 +476,12 @@ namespace RTS.Gameplay
             }
 
             if (teamsPresent != 1 || soleTeam < 0) return;
+
+            if (soleTeam != _lastHarvestAnnouncedTeam)
+            {
+                _lastHarvestAnnouncedTeam = soleTeam;
+                ServerAnnounce(MatchEventKind.SubEventHarvest, soleTeam, c.ActiveSubEvent, actor.transform.position);
+            }
 
             float extract = Mathf.Min(actor.RemainingValue.Value, 15f * dt);
             actor.RemainingValue.Value -= extract;
@@ -600,7 +631,7 @@ namespace RTS.Gameplay
             }
         }
 
-        private float ComputeNodeClimateMultiplier(int ownerId, NetworkResourceNode node)
+        public float ComputeNodeClimateMultiplier(int ownerId, NetworkResourceNode node)
         {
             switch (CurrentPhase)
             {
@@ -686,6 +717,7 @@ namespace RTS.Gameplay
             NetPlayerEconomyState ps = PlayersNet[teamId];
             ps.IsEliminated = true;
             PlayersNet[teamId] = ps;
+            ServerAnnounce(MatchEventKind.TeamEliminated, teamId, 0, Vector3.zero);
 
             // Despawn eliminated team's remaining units & buildings
             for (int i = NetworkUnit.AllUnits.Count - 1; i >= 0; i--)
@@ -829,6 +861,7 @@ namespace RTS.Gameplay
             ps.Timber -= cost.Timber;
             ps.GoldCoal -= cost.GoldCoal;
             PlayersNet[teamId] = ps;
+            ServerAnnounce(MatchEventKind.UnitQueued, teamId, (int)unitType, bestProducer.transform.position);
             return true;
         }
 
@@ -870,6 +903,7 @@ namespace RTS.Gameplay
                 ps.GoldCoal -= Config.OutpostCost.GoldCoal;
                 PlayersNet[teamId] = ps;
                 bestNode.HasOutpost.Value = true;
+                ServerAnnounce(MatchEventKind.OutpostBuilt, teamId, (int)bestNode.Type, bestNode.transform.position);
                 return true;
             }
 
@@ -914,7 +948,9 @@ namespace RTS.Gameplay
 
             GameObject go = Instantiate(prefab, targetPos, Quaternion.identity);
             go.GetComponent<NetworkObject>().Spawn(true);
-            go.GetComponent<NetworkBuilding>().ServerInitialize(teamId, bType, targetPos);
+            NetworkBuilding built = go.GetComponent<NetworkBuilding>();
+            built.ServerInitialize(teamId, bType, targetPos);
+            ServerAnnounce(MatchEventKind.BuildingBuilt, teamId, (int)bType, built.transform.position);
             return true;
         }
 
@@ -928,6 +964,21 @@ namespace RTS.Gameplay
         {
             if (!IsServer) return;
 
+            // Announce only when the camp actually starts a new migration (AI re-issues orders while rolling)
+            NetworkBuilding hall = RTSPlayerController.FindTeamTownHall(teamId);
+            if (hall != null && hall.CurrentTHState == TownHallState.Deployed &&
+                (hall.transform.position - destination).sqrMagnitude > 12f * 12f)
+                ServerAnnounce(MatchEventKind.CampRelocating, teamId, 0, destination);
+
+            int followerTotal = 0;
+            for (int i = 0; i < NetworkBuilding.AllBuildings.Count; i++)
+            {
+                NetworkBuilding fb = NetworkBuilding.AllBuildings[i];
+                if (fb != null && fb.IsSpawned && fb.OwnerTeamId.Value == teamId &&
+                    (fb.BType == BuildingType.NomadYurt || fb.BType == BuildingType.WarCamp))
+                    followerTotal++;
+            }
+
             int packIndex = 0;
             for (int i = 0; i < NetworkBuilding.AllBuildings.Count; i++)
             {
@@ -940,8 +991,8 @@ namespace RTS.Gameplay
                     Vector3 offset = Vector3.zero;
                     if (b.BType != BuildingType.TownHall)
                     {
-                        float angle = packIndex * 1.35f;
-                        offset = new Vector3(Mathf.Cos(angle) * 6.5f, 0f, Mathf.Sin(angle) * 6.5f);
+                        // Spread followers on rings around the new camp (old 6.5 m circle piled them on top of each other)
+                        offset = BaseLayoutPlanner.MigrationOffset(packIndex, followerTotal, destination);
                         packIndex++;
                     }
                     b.ServerOrderRelocate(destination + offset, instantPlacement: false);
@@ -989,7 +1040,11 @@ namespace RTS.Gameplay
             }
 
             if (salvaged > 0)
+            {
                 PlayersNet[teamId] = ps;
+                NetworkBuilding th = RTSPlayerController.FindTeamTownHall(teamId);
+                ServerAnnounce(MatchEventKind.OutpostsSalvaged, teamId, salvaged, th != null ? th.transform.position : Vector3.zero);
+            }
             return salvaged;
         }
 
@@ -1026,6 +1081,8 @@ namespace RTS.Gameplay
             ps.GoldCoal -= c.GoldCoal;
             ps.UpgradesMask |= (int)flag;
             PlayersNet[teamId] = ps;
+            NetworkBuilding upTh = RTSPlayerController.FindTeamTownHall(teamId);
+            ServerAnnounce(MatchEventKind.UpgradeUnlocked, teamId, (int)flag, upTh != null ? upTh.transform.position : Vector3.zero);
             return true;
         }
     }
