@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.AI;
 using RTS.Simulation;
 
 namespace RTS.Gameplay
@@ -20,19 +21,19 @@ namespace RTS.Gameplay
         private bool _hasObjective;
         private Vector3 _objectivePos;
         private AIActionIntent _objectiveIntent;
-        private Object _objectiveRef;          // NetworkResourceNode / NetworkBuilding / null (sub-event)
+        private Object _objectiveRef;          // NetworkResourceNode / NetworkBuilding / NetworkSubEventActor
         private float _objectiveSince;
         private float _lastOrderTime = -99f;
         private Vector3 _lastOrderPos;
-        private const float SwitchMargin = 35f;   // a new target must be clearly better to abandon the current one
-        private const float MinCommitSeconds = 14f;
+        private const float SwitchMargin = 32f;
+        private const float MinCommitSeconds = 11f;
 
         public RealtimeSkirmishAI(int teamId, AIArchetype archetype, int seed)
         {
             TeamId = teamId;
             Archetype = archetype;
             _rng = new System.Random(seed);
-            _thinkTimer = 0.5f + (float)_rng.NextDouble() * 0.6f;
+            _thinkTimer = 0.4f + (float)_rng.NextDouble() * 0.5f;
         }
 
         public void TickServer(RTSMatchManager mgr, float dt)
@@ -41,10 +42,13 @@ namespace RTS.Gameplay
 
             UpdateDedicatedScoutRider(mgr, dt);
 
+            NetworkBuilding myTH = FindMyTownHall();
+            if (myTH == null) return;
+
             if (mgr.CurrentPhase == ClimatePhase.ScoutSetup)
             {
                 mgr.ServerSetPlayerIntent(TeamId, AIActionIntent.ScoutingIsland);
-                if (!_settledInScoutPhase && mgr.ClimateNet.Value.PhaseTimeRemaining <= mgr.Config.ScoutDuration - 10.0f)
+                if (!_settledInScoutPhase && mgr.ClimateNet.Value.PhaseTimeRemaining <= mgr.Config.ScoutDuration - 4.5f)
                 {
                     _settledInScoutPhase = true;
                     int zoneId = PickInitialScoutZone();
@@ -52,15 +56,21 @@ namespace RTS.Gameplay
                     if (zoneId != TeamId)
                         mgr.ServerRelocateNomadCamp(TeamId, settlePos);
                 }
+
+                // Once settled during ScoutSetup, immediately capture adjacent uncontested nodes & place outposts!
+                _thinkTimer -= dt;
+                if (_settledInScoutPhase && myTH.CurrentTHState == TownHallState.Deployed && _thinkTimer <= 0f)
+                {
+                    _thinkTimer = 1.4f;
+                    BuildOutpostsOnOwnedNodes(mgr, floodSoon: false);
+                    DispatchScoutPhaseLocalCapture(myTH);
+                }
                 return;
             }
 
             _thinkTimer -= dt;
             if (_thinkTimer > 0f) return;
-            _thinkTimer = 1.6f + (float)_rng.NextDouble() * 0.5f;
-
-            NetworkBuilding myTH = FindMyTownHall();
-            if (myTH == null) return;
+            _thinkTimer = 1.4f + (float)_rng.NextDouble() * 0.4f;
 
             if (EvaluateNomadFloodEvacuation(mgr, myTH))
             {
@@ -72,24 +82,94 @@ namespace RTS.Gameplay
             EvaluateInfantryLineTactics(mgr, myTH);
         }
 
+        private void DispatchScoutPhaseLocalCapture(NetworkBuilding myTH)
+        {
+            List<NetworkUnit> localSquad = new List<NetworkUnit>();
+            for (int i = 0; i < NetworkUnit.AllUnits.Count; i++)
+            {
+                NetworkUnit u = NetworkUnit.AllUnits[i];
+                if (u != null && u.IsSpawned && u.OwnerTeamId.Value == TeamId && !u.IsScout.Value && !u.IsFloodMired.Value)
+                    localSquad.Add(u);
+            }
+            if (localSquad.Count == 0) return;
+
+            // Fan starting units onto uncaptured, uncontested nodes right around our settled camp!
+            List<NetworkResourceNode> freeNearby = FindUncontestedLocalNodes(myTH.transform.position, 92f);
+            if (freeNearby.Count == 0) return;
+
+            for (int i = 0; i < localSquad.Count; i++)
+            {
+                NetworkResourceNode targetNode = freeNearby[i % freeNearby.Count];
+                Vector3 offset = new Vector3((i % 3 - 1) * 1.8f, 0f, ((i / 3) % 2 == 0 ? 1.5f : -1.5f));
+                Vector3 dest = targetNode.transform.position + offset;
+                localSquad[i].ServerOrderMove(dest, targetNode.transform.position - localSquad[i].transform.position);
+            }
+        }
+
+        private List<NetworkResourceNode> FindUncontestedLocalNodes(Vector3 origin, float maxRadius)
+        {
+            List<NetworkResourceNode> result = new List<NetworkResourceNode>();
+            float maxSq = maxRadius * maxRadius;
+
+            for (int i = 0; i < NetworkResourceNode.AllNodes.Count; i++)
+            {
+                NetworkResourceNode n = NetworkResourceNode.AllNodes[i];
+                if (n == null || !n.IsSpawned || n.OwnerPlayerId.Value == TeamId || n.IsSubmerged()) continue;
+                float dSq = (n.transform.position - origin).sqrMagnitude;
+                if (dSq > maxSq) continue;
+                if (n.IsContestedByEnemyOf(TeamId, 22f)) continue;
+                if (!IsReachableOnNavMesh(origin, n.transform.position)) continue;
+                result.Add(n);
+            }
+
+            result.Sort((a, b) =>
+                (a.transform.position - origin).sqrMagnitude.CompareTo((b.transform.position - origin).sqrMagnitude));
+            return result;
+        }
+
         private void UpdateDedicatedScoutRider(RTSMatchManager mgr, float dt)
         {
             _scoutOrderTimer -= dt;
             if (_scoutOrderTimer > 0f && _dispatchedInitialScout) return;
-            _scoutOrderTimer = 5.5f;
+            _scoutOrderTimer = 4.5f;
             _dispatchedInitialScout = true;
 
             NetworkUnit myScout = null;
             for (int i = 0; i < NetworkUnit.AllUnits.Count; i++)
             {
                 var u = NetworkUnit.AllUnits[i];
-                if (u != null && u.IsSpawned && u.OwnerTeamId.Value == TeamId && u.IsScout.Value)
+                if (u != null && u.IsSpawned && u.OwnerTeamId.Value == TeamId && u.IsScout.Value && !u.IsFloodMired.Value)
                 {
                     myScout = u;
                     break;
                 }
             }
             if (myScout == null) return;
+
+            // Opportunistic uncontested resource capture: if the Scout Rider finds a free uncontested node nearby,
+            // stay inside its ring until captured (~7s) instead of riding right past free resources!
+            NetworkResourceNode freeNearScout = null;
+            float bestScoutNodeDistSq = 36f * 36f;
+            for (int i = 0; i < NetworkResourceNode.AllNodes.Count; i++)
+            {
+                NetworkResourceNode n = NetworkResourceNode.AllNodes[i];
+                if (n == null || !n.IsSpawned || n.OwnerPlayerId.Value == TeamId || n.IsSubmerged()) continue;
+                if (n.IsContestedByEnemyOf(TeamId, 24f)) continue;
+
+                float dSq = (n.transform.position - myScout.transform.position).sqrMagnitude;
+                if (dSq < bestScoutNodeDistSq && IsReachableOnNavMesh(myScout.transform.position, n.transform.position))
+                {
+                    bestScoutNodeDistSq = dSq;
+                    freeNearScout = n;
+                }
+            }
+
+            if (freeNearScout != null)
+            {
+                myScout.ServerOrderMove(freeNearScout.transform.position, freeNearScout.transform.position - myScout.transform.position);
+                _scoutOrderTimer = 2.5f;
+                return;
+            }
 
             // 17-Zone IDs: Shore=0..3, Valley=4..7, ShallowFord=8..9, HighPlateau=10..13, StoneBridge=14..15, Crown=16
             int shore = TeamId;
@@ -153,6 +233,18 @@ namespace RTS.Gameplay
             return null;
         }
 
+        private static float EvaluateUpcomingFloodWaterY(NetClimateState c)
+        {
+            bool floodWarning = c.EarlyWarningActive && (ClimatePhase)c.NextPhase == ClimatePhase.Flood;
+            bool floodActive = (ClimatePhase)c.CurrentPhase == ClimatePhase.Flood;
+            if (!floodWarning && !floodActive)
+                return c.TargetWaterHeight;
+
+            // On the Last Wave (PermanentWaterTier >= 2 and NextPhase == Flood), water surges to Tier 3 = 9.20m!
+            int effectiveTier = (floodWarning && c.PermanentWaterTier >= 2) ? 3 : c.PermanentWaterTier;
+            return IslandTerrainRuntime.ComputeTargetWaterHeight(ClimatePhase.Flood, effectiveTier);
+        }
+
         private bool EvaluateNomadFloodEvacuation(RTSMatchManager mgr, NetworkBuilding myTH)
         {
             NetClimateState c = mgr.ClimateNet.Value;
@@ -162,21 +254,44 @@ namespace RTS.Gameplay
             if (floodWarning)
                 mgr.ServerSalvageLowlandOutposts(TeamId);
 
-            float upcomingWaterY = IslandTerrainRuntime.ComputeTargetWaterHeight(
-                floodWarning ? ClimatePhase.Flood : (ClimatePhase)c.CurrentPhase,
-                c.PermanentWaterTier);
+            float upcomingWaterY = EvaluateUpcomingFloodWaterY(c);
 
             if (myTH.CurrentTHState != TownHallState.Deployed)
                 return true;
 
-            if (((floodWarning || floodActive) && myTH.transform.position.y < upcomingWaterY + 0.5f) ||
-                IslandTerrainRuntime.Instance.IsPositionSubmerged(myTH.transform.position))
+            bool campThreatened = ((floodWarning || floodActive) && myTH.transform.position.y < upcomingWaterY + 0.60f) ||
+                                  IslandTerrainRuntime.Instance.IsPositionSubmerged(myTH.transform.position);
+
+            if (campThreatened)
             {
-                Vector3 safeHighground = IslandTerrainRuntime.Instance.FindNearestDryHighground(myTH.transform.position);
-                mgr.ServerRelocateNomadCamp(TeamId, safeHighground);
-                return true;
+                Vector3 safeSpot = IslandTerrainRuntime.Instance.FindSafeEvacuationSpot(
+                    myTH.transform.position, upcomingWaterY, TeamId);
+
+                // Guard against packing up to settle on the same elevation/spot
+                Vector2 planar = new Vector2(safeSpot.x - myTH.transform.position.x, safeSpot.z - myTH.transform.position.z);
+                if (planar.sqrMagnitude > 9.0f * 9.0f &&
+                    (safeSpot.y > myTH.transform.position.y + 0.8f || myTH.IsWaterlogged.Value))
+                {
+                    mgr.ServerRelocateNomadCamp(TeamId, safeSpot);
+                    return true;
+                }
             }
             return false;
+        }
+
+        private void BuildOutpostsOnOwnedNodes(RTSMatchManager mgr, bool floodSoon)
+        {
+            float dangerWaterY = floodSoon ? EvaluateUpcomingFloodWaterY(mgr.ClimateNet.Value) + 0.5f : -99f;
+            for (int i = 0; i < NetworkResourceNode.AllNodes.Count; i++)
+            {
+                var n = NetworkResourceNode.AllNodes[i];
+                if (n == null || !n.IsSpawned || n.OwnerPlayerId.Value != TeamId || n.HasOutpost.Value || n.IsSubmerged())
+                    continue;
+                if (floodSoon && n.transform.position.y < dangerWaterY)
+                    continue;
+
+                mgr.ServerTryConstructBuilding(TeamId, BuildingType.ResourceOutpost, n.transform.position);
+            }
         }
 
         private void EvaluateEconomyAndBuildings(RTSMatchManager mgr, NetworkBuilding myTH)
@@ -192,16 +307,7 @@ namespace RTS.Gameplay
             }
 
             bool floodSoon = c.EarlyWarningActive && (ClimatePhase)c.NextPhase == ClimatePhase.Flood;
-            for (int i = 0; i < NetworkResourceNode.AllNodes.Count; i++)
-            {
-                var n = NetworkResourceNode.AllNodes[i];
-                if (n == null || !n.IsSpawned || n.OwnerPlayerId.Value != TeamId || n.HasOutpost.Value || n.IsSubmerged())
-                    continue;
-                if (floodSoon && n.transform.position.y < IslandTerrainRuntime.HighPlateauY - 1.0f)
-                    continue;
-
-                mgr.ServerTryConstructBuilding(TeamId, BuildingType.ResourceOutpost, n.transform.position);
-            }
+            BuildOutpostsOnOwnedNodes(mgr, floodSoon);
 
             bool winterSoon = mgr.CurrentPhase == ClimatePhase.WinterFreeze ||
                               (c.EarlyWarningActive && (ClimatePhase)c.NextPhase == ClimatePhase.WinterFreeze) ||
@@ -228,7 +334,6 @@ namespace RTS.Gameplay
                 BaseLayoutPlanner.TryFindBuildSpot(myTH, BuildingType.WarCamp, out Vector3 campSpot))
                 mgr.ServerTryConstructBuilding(TeamId, BuildingType.WarCamp, campSpot);
 
-            // Previously unlimited and always at TH+(9,0,9): towers piled on top of each other
             int maxTowers = Archetype == AIArchetype.Highlander ? 3 : 2;
             if ((Archetype == AIArchetype.Highlander || Archetype == AIArchetype.Warlord) && ps.Timber > 100f &&
                 towers < maxTowers && deployed &&
@@ -306,19 +411,38 @@ namespace RTS.Gameplay
             if (myArmy.Count == 0) return;
 
             NetClimateState c = mgr.ClimateNet.Value;
-            bool floodImminent = c.EarlyWarningActive && (ClimatePhase)c.NextPhase == ClimatePhase.Flood && c.PhaseTimeRemaining < 26f;
+            bool isFinalGreatFloodWarning = c.EarlyWarningActive && (ClimatePhase)c.NextPhase == ClimatePhase.Flood && c.PermanentWaterTier >= 2;
+            float armyEvacLead = isFinalGreatFloodWarning ? 60f : 32f;
+            bool floodImminent = ((ClimatePhase)c.CurrentPhase == ClimatePhase.Flood) ||
+                                 (c.EarlyWarningActive && (ClimatePhase)c.NextPhase == ClimatePhase.Flood && c.PhaseTimeRemaining < armyEvacLead);
+            float upcomingWaterY = EvaluateUpcomingFloodWaterY(c);
 
-            // Evacuate army from Lowlands/Shallow Fords BEFORE the Flood drowns them!
-            if (floodImminent && myArmy[0].transform.position.y < IslandTerrainRuntime.HighPlateauY - 1.0f)
+            // Check if ANY part of the army is standing on ground that is about to drown (including High Plateaus on the Final Wave!)
+            bool anySoldierInFloodZone = false;
+            Vector3 lowestSoldierPos = myArmy[0].transform.position;
+            for (int i = 0; i < myArmy.Count; i++)
+            {
+                if (myArmy[i].transform.position.y < upcomingWaterY + 0.55f)
+                {
+                    anySoldierInFloodZone = true;
+                    if (myArmy[i].transform.position.y < lowestSoldierPos.y)
+                        lowestSoldierPos = myArmy[i].transform.position;
+                }
+            }
+
+            // Evacuate army BEFORE the Flood drowns them (escorting the Caravan to High Plateau or Central Crown!)
+            if (floodImminent && anySoldierInFloodZone)
             {
                 mgr.ServerSetPlayerIntent(TeamId, AIActionIntent.EvacuatingFlood);
-                Vector3 highGround = IslandTerrainRuntime.Instance.FindNearestDryHighground(myArmy[0].transform.position);
+                Vector3 highGround = myTH.CurrentTHState != TownHallState.Deployed && myTH.SyncedDestination.Value.y >= upcomingWaterY + 0.55f
+                    ? myTH.SyncedDestination.Value
+                    : IslandTerrainRuntime.Instance.FindSafeEvacuationSpot(lowestSoldierPos, upcomingWaterY, TeamId);
                 SetObjective(mgr, AIActionIntent.EvacuatingFlood, highGround, null);
-                IssueOrder(myArmy, highGround, myTH, force: false);
+                IssueOrder(myArmy, highGround, myTH, isNodeCapture: false, force: false);
                 return;
             }
 
-            // --- Home defence: only real threats. A single passing enemy Scout used to recall the WHOLE army.
+            // --- Home defence: respond to real enemy squads attacking our camp
             int threats = 0;
             Vector3 threatSum = Vector3.zero;
             for (int i = 0; i < NetworkUnit.AllUnits.Count; i++)
@@ -328,7 +452,7 @@ namespace RTS.Gameplay
                 float dSq = (enemy.transform.position - myTH.transform.position).sqrMagnitude;
                 if (dSq <= 32f * 32f)
                 {
-                    threats += dSq <= 16f * 16f ? 2 : 1; // units right on the camp count double
+                    threats += dSq <= 16f * 16f ? 2 : 1;
                     threatSum += enemy.transform.position;
                 }
             }
@@ -336,32 +460,71 @@ namespace RTS.Gameplay
             {
                 Vector3 threatPos = threatSum / Mathf.Max(1, threats);
                 SetObjective(mgr, AIActionIntent.DefendingHome, threatPos, null);
-                IssueOrder(myArmy, threatPos, myTH, force: false);
+                IssueOrder(myArmy, threatPos, myTH, isNodeCapture: false, force: false);
                 return;
             }
 
-            // --- Small army: expand around home only, regroup otherwise
-            if (myArmy.Count < 4)
+            // --- Detach 1-2 units to immediately grab any UNCONTESTED resource node right beside our camp!
+            // Never walk the whole army past free uncontested home resources leaving them grey!
+            List<NetworkResourceNode> freeHomeNodes = FindUncontestedLocalNodes(myTH.transform.position, 92f);
+            if (freeHomeNodes.Count > 0 && (!floodImminent || freeHomeNodes[0].transform.position.y >= upcomingWaterY + 0.55f))
+            {
+                NetworkResourceNode freeNode = freeHomeNodes[0];
+
+                // If army is still small (< 5), send the whole squad directly onto the free local node!
+                if (myArmy.Count < 5)
+                {
+                    SetObjective(mgr, AIActionIntent.ExpandingNodes, freeNode.transform.position, freeNode);
+                    if (myTH.CurrentTHState == TownHallState.Deployed)
+                        mgr.ServerSetPlayerIntent(TeamId, AIActionIntent.ExpandingNodes);
+                    IssueOrder(myArmy, freeNode.transform.position, myTH, isNodeCapture: true, force: false);
+                    return;
+                }
+
+                // Otherwise peel off the nearest 1-2 units (prefer Vanguard/Raider) to capture the free home node
+                // while the main army pursues its primary objective!
+                int detachCount = Mathf.Min(2, myArmy.Count - 3);
+                if (detachCount > 0)
+                {
+                    myArmy.Sort((a, b) =>
+                    {
+                        float da = (a.transform.position - freeNode.transform.position).sqrMagnitude - (a.Role == UnitType.Vanguard ? 120f : 0f);
+                        float db = (b.transform.position - freeNode.transform.position).sqrMagnitude - (b.Role == UnitType.Vanguard ? 120f : 0f);
+                        return da.CompareTo(db);
+                    });
+
+                    List<NetworkUnit> capperGroup = new List<NetworkUnit>(detachCount);
+                    for (int d = 0; d < detachCount; d++)
+                        capperGroup.Add(myArmy[d]);
+
+                    InfantryFormationHelper.AssignNodeCaptureTargets(capperGroup, freeNode.transform.position, myTH.transform.position);
+                    myArmy.RemoveRange(0, detachCount);
+                }
+            }
+
+            // --- Small remaining army: expand within reach or regroup
+            if (myArmy.Count < 3)
             {
                 NetworkResourceNode near = null;
-                float nearD = 55f * 55f;
+                float nearD = 95f * 95f;
                 for (int i = 0; i < NetworkResourceNode.AllNodes.Count; i++)
                 {
                     var n = NetworkResourceNode.AllNodes[i];
                     if (n == null || !n.IsSpawned || n.OwnerPlayerId.Value == TeamId || n.IsSubmerged()) continue;
+                    if (!IsReachableOnNavMesh(myArmy[0].transform.position, n.transform.position)) continue;
                     float dSq = (n.transform.position - myTH.transform.position).sqrMagnitude;
                     if (dSq < nearD) { nearD = dSq; near = n; }
                 }
                 if (near != null)
                 {
                     SetObjective(mgr, AIActionIntent.ExpandingNodes, near.transform.position, near);
-                    IssueOrder(myArmy, near.transform.position, myTH, force: false);
+                    IssueOrder(myArmy, near.transform.position, myTH, isNodeCapture: true, force: false);
                 }
                 else
                 {
                     Vector3 rally = myTH.transform.position + Vector3.forward * 6f;
                     SetObjective(mgr, AIActionIntent.RegroupingLine, rally, null);
-                    IssueOrder(myArmy, rally, myTH, force: false);
+                    IssueOrder(myArmy, rally, myTH, isNodeCapture: false, force: false);
                 }
                 return;
             }
@@ -377,13 +540,12 @@ namespace RTS.Gameplay
             AIActionIntent chosenIntent = AIActionIntent.ExpandingNodes;
             Object chosenRef = null;
 
-            // Sub-events only once the herd / cache is actually on the map (not during the 26s "incoming" warning,
-            // which made armies abandon a half-finished march toward a spot where nothing existed yet)
             NetworkSubEventActor actor = NetworkSubEventActor.ActiveInstance;
             if ((SubEventType)c.ActiveSubEvent != SubEventType.None && !c.SubEventIsWarning && actor != null && actor.IsSpawned &&
-                !IslandTerrainRuntime.Instance.IsPositionSubmerged(actor.transform.position))
+                !IslandTerrainRuntime.Instance.IsPositionSubmerged(actor.transform.position) &&
+                IsReachableOnNavMesh(armyCenter, actor.transform.position))
             {
-                float subScore = ScoreSubEvent(myTH, actor.transform.position);
+                float subScore = ScoreSubEvent(myTH, armyCenter, actor.transform.position);
                 if (subScore > bestScore)
                 {
                     bestScore = subScore;
@@ -396,7 +558,7 @@ namespace RTS.Gameplay
             for (int i = 0; i < NetworkResourceNode.AllNodes.Count; i++)
             {
                 var n = NetworkResourceNode.AllNodes[i];
-                if (!TryScoreNode(mgr, n, myTH, leaderId, floodImminent, out float sc, out AIActionIntent ni)) continue;
+                if (!TryScoreNode(mgr, n, myTH, armyCenter, leaderId, floodImminent, out float sc, out AIActionIntent ni)) continue;
                 if (sc > bestScore)
                 {
                     bestScore = sc;
@@ -409,7 +571,7 @@ namespace RTS.Gameplay
             for (int i = 0; i < NetworkBuilding.AllBuildings.Count; i++)
             {
                 var b = NetworkBuilding.AllBuildings[i];
-                if (!TryScoreRaid(b, myTH, leaderId, myArmy.Count, out float rs, out AIActionIntent ri)) continue;
+                if (!TryScoreRaid(b, myTH, armyCenter, leaderId, myArmy.Count, out float rs, out AIActionIntent ri)) continue;
                 if (rs > bestScore)
                 {
                     bestScore = rs;
@@ -419,27 +581,27 @@ namespace RTS.Gameplay
                 }
             }
 
-            // --- Commitment: keep the current objective unless it's gone or something is CLEARLY better
+            // --- Commitment: keep current objective unless finished, unreachable, or clearly outscored
             if (_hasObjective && _objectiveIntent != AIActionIntent.DefendingHome && _objectiveIntent != AIActionIntent.RegroupingLine &&
                 _objectiveIntent != AIActionIntent.EvacuatingFlood)
             {
-                if (TryRescoreCurrent(mgr, myTH, leaderId, floodImminent, myArmy.Count, out float currentScore, out Vector3 curPos))
+                if (TryRescoreCurrent(mgr, myTH, armyCenter, leaderId, floodImminent, myArmy.Count, out float currentScore, out Vector3 curPos))
                 {
                     _objectivePos = curPos;
-                    // Already there / already capturing: finish the job
                     float distToObj = Vector3.Distance(armyCenter, curPos);
-                    if (distToObj < 20f) currentScore += 40f;
+                    if (distToObj < 16f) currentScore += 36f;
+
                     NetworkResourceNode curNode = _objectiveRef as NetworkResourceNode;
                     if (curNode != null && curNode.CapturingPlayerId.Value == TeamId && curNode.CaptureProgress.Value > 1f)
-                        currentScore += 60f;
+                        currentScore += 65f;
 
                     bool young = Time.time - _objectiveSince < MinCommitSeconds;
-                    bool clearlyBetter = bestScore > currentScore + SwitchMargin + (young ? 25f : 0f);
+                    bool clearlyBetter = bestScore > currentScore + SwitchMargin + (young ? 20f : 0f);
                     if (!clearlyBetter || _objectiveRef == chosenRef)
                     {
                         if (myTH.CurrentTHState == TownHallState.Deployed)
                             mgr.ServerSetPlayerIntent(TeamId, _objectiveIntent);
-                        IssueOrder(myArmy, curPos, myTH, force: false);
+                        IssueOrder(myArmy, curPos, myTH, isNodeCapture: curNode != null, force: false);
                         return;
                     }
                 }
@@ -448,28 +610,54 @@ namespace RTS.Gameplay
             SetObjective(mgr, chosenIntent, bestTarget, chosenRef);
             if (myTH.CurrentTHState == TownHallState.Deployed)
                 mgr.ServerSetPlayerIntent(TeamId, chosenIntent);
-            IssueOrder(myArmy, bestTarget, myTH, force: true);
+            IssueOrder(myArmy, bestTarget, myTH, isNodeCapture: chosenRef is NetworkResourceNode, force: true);
         }
 
         // =====================================================================
         // OBJECTIVE HELPERS
         // =====================================================================
 
-        private float ScoreSubEvent(NetworkBuilding myTH, Vector3 pos)
+        private static bool IsReachableOnNavMesh(Vector3 from, Vector3 to)
         {
-            float subScore = (Archetype == AIArchetype.Outrider || Archetype == AIArchetype.NomadKing) ? 115f : 86f;
-            return subScore - Vector3.Distance(myTH.transform.position, pos) * 0.14f;
+            int walkableMask = 1 << 0;
+            if (!NavMesh.SamplePosition(from, out NavMeshHit hitA, 22f, walkableMask)) return true;
+            if (!NavMesh.SamplePosition(to, out NavMeshHit hitB, 22f, walkableMask)) return false;
+
+            NavMeshPath path = new NavMeshPath();
+            return NavMesh.CalculatePath(hitA.position, hitB.position, walkableMask, path) &&
+                   path.status == NavMeshPathStatus.PathComplete;
         }
 
-        private bool TryScoreNode(RTSMatchManager mgr, NetworkResourceNode n, NetworkBuilding myTH, int leaderId, bool floodImminent,
-                                  out float s, out AIActionIntent nodeIntent)
+        private float ScoreSubEvent(NetworkBuilding myTH, Vector3 armyCenter, Vector3 pos)
+        {
+            float subScore = (Archetype == AIArchetype.Outrider || Archetype == AIArchetype.NomadKing) ? 108f : 82f;
+            float dist = (Vector3.Distance(myTH.transform.position, pos) + Vector3.Distance(armyCenter, pos)) * 0.5f;
+            return subScore - dist * 0.22f;
+        }
+
+        private bool TryScoreNode(RTSMatchManager mgr, NetworkResourceNode n, NetworkBuilding myTH, Vector3 armyCenter,
+                                  int leaderId, bool floodImminent, out float s, out AIActionIntent nodeIntent)
         {
             s = 0f;
             nodeIntent = AIActionIntent.ExpandingNodes;
             if (n == null || !n.IsSpawned || n.IsSubmerged() || n.OwnerPlayerId.Value == TeamId) return false;
-            if (floodImminent && n.transform.position.y < IslandTerrainRuntime.HighPlateauY - 1.0f) return false;
+            float dangerWaterY = EvaluateUpcomingFloodWaterY(mgr.ClimateNet.Value) + 0.5f;
+            if (floodImminent && n.transform.position.y < dangerWaterY) return false;
+            if (!IsReachableOnNavMesh(armyCenter, n.transform.position)) return false;
 
-            s = n.IsShoreBoomNode.Value ? 74f : (n.IsSpecialContestNode.Value ? 68f : 44f);
+            s = n.IsShoreBoomNode.Value ? 74f : (n.IsSpecialContestNode.Value ? 68f : 52f);
+
+            float distHome = Vector3.Distance(myTH.transform.position, n.transform.position);
+            float distArmy = Vector3.Distance(armyCenter, n.transform.position);
+            bool uncontested = !n.IsContestedByEnemyOf(TeamId, 22f);
+
+            // Huge priority for uncontested resources right beside our camp or army!
+            if (uncontested)
+            {
+                if (distHome < 95f) s += 68f;
+                else if (distArmy < 55f) s += 44f;
+                else s += 22f;
+            }
 
             if (mgr.CurrentPhase == ClimatePhase.Drought && n.IsSpecialContestNode.Value && n.Type == ResourceType.Food)
             {
@@ -493,29 +681,32 @@ namespace RTS.Gameplay
 
             if (n.OwnerPlayerId.Value == leaderId && leaderId != TeamId)
             {
-                s += 38f;
+                s += 36f;
                 nodeIntent = AIActionIntent.PressuringLeader;
             }
 
-            s -= Vector3.Distance(myTH.transform.position, n.transform.position) * 0.16f;
+            s -= (distHome * 0.16f + distArmy * 0.14f);
             return true;
         }
 
-        private bool TryScoreRaid(NetworkBuilding b, NetworkBuilding myTH, int leaderId, int armyCount, out float raidScore, out AIActionIntent intent)
+        private bool TryScoreRaid(NetworkBuilding b, NetworkBuilding myTH, Vector3 armyCenter, int leaderId, int armyCount,
+                                  out float raidScore, out AIActionIntent intent)
         {
             raidScore = 0f;
             intent = AIActionIntent.PressuringLeader;
             if (b == null || !b.IsSpawned || b.OwnerTeamId.Value == TeamId || b.BType != BuildingType.TownHall) return false;
             if (!(b.CurrentTHState != TownHallState.Deployed || (b.OwnerTeamId.Value == leaderId && armyCount >= 8))) return false;
+            if (!IsReachableOnNavMesh(armyCenter, b.transform.position)) return false;
 
-            raidScore = b.CurrentTHState != TownHallState.Deployed ? 108f : 78f;
-            raidScore -= Vector3.Distance(myTH.transform.position, b.transform.position) * 0.15f;
+            raidScore = b.CurrentTHState != TownHallState.Deployed ? 104f : 76f;
+            raidScore -= (Vector3.Distance(myTH.transform.position, b.transform.position) * 0.12f +
+                          Vector3.Distance(armyCenter, b.transform.position) * 0.12f);
             intent = b.CurrentTHState != TownHallState.Deployed ? AIActionIntent.RaidingEnemyCamp : AIActionIntent.PressuringLeader;
             return true;
         }
 
-        private bool TryRescoreCurrent(RTSMatchManager mgr, NetworkBuilding myTH, int leaderId, bool floodImminent, int armyCount,
-                                       out float score, out Vector3 pos)
+        private bool TryRescoreCurrent(RTSMatchManager mgr, NetworkBuilding myTH, Vector3 armyCenter, int leaderId,
+                                       bool floodImminent, int armyCount, out float score, out Vector3 pos)
         {
             score = 0f;
             pos = _objectivePos;
@@ -525,27 +716,27 @@ namespace RTS.Gameplay
             if (node != null)
             {
                 pos = node.transform.position;
-                return TryScoreNode(mgr, node, myTH, leaderId, floodImminent, out score, out _);
+                return TryScoreNode(mgr, node, myTH, armyCenter, leaderId, floodImminent, out score, out _);
             }
 
             NetworkBuilding hall = _objectiveRef as NetworkBuilding;
             if (hall != null)
             {
                 pos = hall.transform.position;
-                // A raid that's already rolling stays valid even if the caravan re-deploys
-                if (hall.IsSpawned && hall.OwnerTeamId.Value != TeamId)
+                if (hall.IsSpawned && hall.OwnerTeamId.Value != TeamId && IsReachableOnNavMesh(armyCenter, pos))
                 {
-                    TryScoreRaid(hall, myTH, leaderId, Mathf.Max(armyCount, 8), out score, out _);
+                    TryScoreRaid(hall, myTH, armyCenter, leaderId, Mathf.Max(armyCount, 8), out score, out _);
                     return true;
                 }
                 return false;
             }
 
             NetworkSubEventActor actor = _objectiveRef as NetworkSubEventActor;
-            if (actor != null && actor.IsSpawned && !IslandTerrainRuntime.Instance.IsPositionSubmerged(actor.transform.position))
+            if (actor != null && actor.IsSpawned && !IslandTerrainRuntime.Instance.IsPositionSubmerged(actor.transform.position) &&
+                IsReachableOnNavMesh(armyCenter, actor.transform.position))
             {
                 pos = actor.transform.position;
-                score = ScoreSubEvent(myTH, pos);
+                score = ScoreSubEvent(myTH, armyCenter, pos);
                 return true;
             }
             return false;
@@ -565,15 +756,18 @@ namespace RTS.Gameplay
             mgr.ServerAnnounce(MatchEventKind.ArmyObjective, TeamId, (int)intent, pos);
         }
 
-        /// <summary>Re-forming the line every 1.8s made armies stutter; only re-issue when the target moved or the line drifted.</summary>
-        private void IssueOrder(List<NetworkUnit> army, Vector3 target, NetworkBuilding myTH, bool force)
+        private void IssueOrder(List<NetworkUnit> army, Vector3 target, NetworkBuilding myTH, bool isNodeCapture, bool force)
         {
-            bool moved = (target - _lastOrderPos).sqrMagnitude > 6f * 6f;
-            bool stale = Time.time - _lastOrderTime > 9f;
+            bool moved = (target - _lastOrderPos).sqrMagnitude > 5f * 5f;
+            bool stale = Time.time - _lastOrderTime > 7.5f;
             if (!force && !moved && !stale) return;
             _lastOrderPos = target;
             _lastOrderTime = Time.time;
-            InfantryFormationHelper.AssignFormationTargets(army, target, myTH.transform.position);
+
+            if (isNodeCapture)
+                InfantryFormationHelper.AssignNodeCaptureTargets(army, target, myTH.transform.position);
+            else
+                InfantryFormationHelper.AssignFormationTargets(army, target, myTH.transform.position);
         }
     }
 }

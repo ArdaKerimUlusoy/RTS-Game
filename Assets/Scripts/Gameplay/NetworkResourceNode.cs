@@ -28,13 +28,38 @@ namespace RTS.Gameplay
         public GameObject OutpostVisualRoot;
         public WorldBillboardLabel OverheadText;
 
-        public float CaptureRadius = 10.0f;
+        public float CaptureRadius = 12.5f;
         private bool _lastOutpostVisible;
 
         public ResourceType Type => (ResourceType)NodeResourceType.Value;
 
+        public bool IsContestedByEnemyOf(int teamId, float checkRadius = 22f)
+        {
+            float rSq = checkRadius * checkRadius;
+            for (int i = 0; i < NetworkUnit.AllUnits.Count; i++)
+            {
+                NetworkUnit u = NetworkUnit.AllUnits[i];
+                if (u == null || !u.IsSpawned || u.IsFloodMired.Value) continue;
+                if (u.OwnerTeamId.Value == teamId) continue;
+                if ((u.transform.position - transform.position).sqrMagnitude <= rSq)
+                    return true;
+            }
+            for (int i = 0; i < NetworkBuilding.AllBuildings.Count; i++)
+            {
+                NetworkBuilding b = NetworkBuilding.AllBuildings[i];
+                if (b == null || !b.IsSpawned || b.OwnerTeamId.Value == teamId) continue;
+                if (b.BType == BuildingType.TownHall && b.CurrentTHState == TownHallState.Deployed &&
+                    (b.transform.position - transform.position).sqrMagnitude <= 24f * 24f)
+                    return true;
+            }
+            return false;
+        }
+
         public override void OnNetworkSpawn()
         {
+            if (CaptureRadius < 12.5f)
+                CaptureRadius = 12.5f;
+
             if (!AllNodes.Contains(this))
                 AllNodes.Add(this);
 

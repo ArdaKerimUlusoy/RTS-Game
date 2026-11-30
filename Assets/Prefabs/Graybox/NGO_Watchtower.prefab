@@ -389,6 +389,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::RTS.Gameplay.WorldBillboardLabel
   LabelMesh: {fileID: 1788146786052541365}
   MaxVisibleDistance: 280
+  Priority: 1
 --- !u!1 &2578030435568333775
 GameObject:
   m_ObjectHideFlags: 0
@@ -640,7 +641,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: d5a57f767e5e46a458fc5d3c628d0cbb, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Unity.Netcode.Runtime::Unity.Netcode.NetworkObject
-  GlobalObjectIdHash: 147287755
+  GlobalObjectIdHash: 2801603929
   InScenePlacedSourceGlobalObjectIdHash: 0
   DeferredDespawnTick: 0
   Ownership: 1
@@ -682,6 +683,12 @@ MonoBehaviour:
     m_InternalValue: {x: 0, y: 0, z: 0}
   SyncedDestination:
     m_InternalValue: {x: 0, y: 0, z: 0}
+  CraftQueueCount:
+    m_InternalValue: 0
+  CraftingRole:
+    m_InternalValue: -1
+  CraftProgress:
+    m_InternalValue: 0
   TeamColoredRenderers:
   - {fileID: 5825823316687970860}
   - {fileID: 5251758545449453225}

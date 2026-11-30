@@ -266,6 +266,11 @@ namespace RTS.Gameplay
 
             if (CurrentTHState == TownHallState.Deployed)
             {
+                // Ignore no-op relocation orders to the exact spot where this building already stands
+                Vector2 planarDelta = new Vector2(destination.x - transform.position.x, destination.z - transform.position.z);
+                if (planarDelta.sqrMagnitude < 4.0f * 4.0f && !IsWaterlogged.Value)
+                    return;
+
                 NomadState.Value = (int)TownHallState.Packing;
                 _stateTimer = BType == BuildingType.TownHall ? 3.5f : 2.2f;
             }
@@ -273,6 +278,55 @@ namespace RTS.Gameplay
             {
                 _caravanAgent.SetDestination(_relocateTargetPos);
             }
+        }
+
+        public void ServerOnSeasonalNavMeshUpdated()
+        {
+            if (!IsServer || !IsSpawned || _caravanAgent == null) return;
+            if (CurrentTHState != TownHallState.Mobile) return;
+
+            if (IsWaterlogged.Value)
+            {
+                if (_caravanAgent.enabled && !_caravanAgent.isOnNavMesh)
+                    _caravanAgent.enabled = false;
+                return;
+            }
+
+            if (!_caravanAgent.enabled || !_caravanAgent.isOnNavMesh)
+            {
+                TryEngageCaravanNavAgent();
+            }
+            else
+            {
+                _caravanAgent.SetDestination(_relocateTargetPos);
+            }
+        }
+
+        private bool TryEngageCaravanNavAgent()
+        {
+            if (_caravanAgent == null || IslandTerrainRuntime.Instance == null)
+                return false;
+
+            int walkableMask = 1 << 0;
+            if (!NavMesh.SamplePosition(transform.position, out NavMeshHit hit, 6.0f, walkableMask))
+            {
+                _caravanAgent.enabled = false;
+                return false;
+            }
+
+            _caravanAgent.enabled = true;
+            bool warped = _caravanAgent.Warp(hit.position);
+            if (!warped || !_caravanAgent.isOnNavMesh)
+            {
+                _caravanAgent.enabled = false;
+                return false;
+            }
+
+            _caravanAgent.stoppingDistance = 2.0f;
+            _caravanAgent.angularSpeed = 360f;
+            _caravanAgent.acceleration = 20f;
+            _caravanAgent.SetDestination(_relocateTargetPos);
+            return true;
         }
 
         private void ServerUpdateNomadState(float dt)
@@ -297,20 +351,20 @@ namespace RTS.Gameplay
                     if (_stateTimer <= 0f)
                     {
                         NomadState.Value = (int)TownHallState.Mobile;
-                        if (_caravanAgent != null)
-                        {
-                            _caravanAgent.enabled = true;
-                            _caravanAgent.Warp(transform.position);
-                            _caravanAgent.stoppingDistance = 2.0f;
-                            _caravanAgent.angularSpeed = 360f;
-                            _caravanAgent.acceleration = 20f;
-                            _caravanAgent.SetDestination(_relocateTargetPos);
-                        }
+                        // Only call SetDestination if Warp succeeds onto an active walkable NavMesh;
+                        // if currently flooded (NavMesh carved away), leave _caravanAgent disabled so Mobile wades uphill!
+                        TryEngageCaravanNavAgent();
                     }
                     break;
 
                 case TownHallState.Mobile:
                     float caravanSpeed = 9.5f * speedMult;
+                    if (_caravanAgent != null && !_caravanAgent.enabled && !IsWaterlogged.Value)
+                    {
+                        // Re-engage NavMeshAgent once a waterlogged caravan wades back onto dry land!
+                        TryEngageCaravanNavAgent();
+                    }
+
                     if (_caravanAgent != null && _caravanAgent.enabled && _caravanAgent.isOnNavMesh)
                     {
                         _caravanAgent.speed = caravanSpeed;
@@ -324,6 +378,9 @@ namespace RTS.Gameplay
                     }
                     else
                     {
+                        if (_caravanAgent != null && _caravanAgent.enabled)
+                            _caravanAgent.enabled = false;
+
                         Vector3 next = Vector3.MoveTowards(transform.position, _relocateTargetPos, caravanSpeed * dt);
                         if (IslandTerrainRuntime.Instance != null)
                             next.y = IslandTerrainRuntime.Instance.SampleWalkableSurfaceY(next);

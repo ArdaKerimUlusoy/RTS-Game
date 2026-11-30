@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using Unity.Netcode;
 using UnityEngine;
+using UnityEngine.AI;
 using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
 using RTS.Simulation;
@@ -19,8 +20,8 @@ namespace RTS.Gameplay
     }
 
     /// <summary>
-    /// Client-side RTS Selection, Drag-Box, Infantry Line Right-Click Orders, Hotkeys, and Building Placement.
-    /// Sends all actions via NGO ServerRpcs on RTSMatchManager so Host & Remote Clients share identical logic.
+    /// Client-side RTS Selection, Drag-Box, Ctrl+Left-Click Multi-Select, Double-Click Same-Role Select,
+    /// Shift+1..9 (and Ctrl+1..9) Quick Control Group Assignments, Placement Ghost Ring, and Infantry Line Orders.
     /// </summary>
     public class RTSPlayerController : MonoBehaviour
     {
@@ -29,27 +30,80 @@ namespace RTS.Gameplay
         public readonly List<NetworkUnit> SelectedUnits = new List<NetworkUnit>();
         public PlacementCommandMode CurrentMode = PlacementCommandMode.None;
 
+        private const float DragPixelThreshold = 6f;
+        private const float DoubleClickWindow = 0.34f;
+        private const float DoubleTapGroupWindow = 0.36f;
+
         private bool _isBoxDragging;
         private Vector2 _dragStartScreen;
         private Vector2 _dragCurrentScreen;
         private bool _focusedInitialBase;
 
-        public bool IsDraggingSelectionBox => _isBoxDragging && Vector2.Distance(_dragStartScreen, _dragCurrentScreen) > 10f;
+        // Double-click unit tracking
+        private float _lastUnitClickTime = -10f;
+        private NetworkUnit _lastClickedUnit;
+
+        // 1..9 Control Groups (index 0..8 => keys 1..9)
+        private readonly List<NetworkUnit>[] _controlGroups = new List<NetworkUnit>[9];
+        private int _lastRecalledGroup = -1;
+        private float _lastRecallTime = -10f;
+
+        // 3D Placement Preview Ring
+        private GameObject _placementRingGo;
+        private Renderer _placementRingRenderer;
+
+        public bool IsDraggingSelectionBox => _isBoxDragging && Vector2.Distance(_dragStartScreen, _dragCurrentScreen) > DragPixelThreshold;
         public Rect CurrentSelectionScreenRect => GetScreenRect(_dragStartScreen, _dragCurrentScreen);
 
         private void Awake()
         {
             Instance = this;
+            for (int i = 0; i < _controlGroups.Length; i++)
+                _controlGroups[i] = new List<NetworkUnit>();
+
+            CreatePlacementPreviewRing();
+        }
+
+        private void OnDestroy()
+        {
+            if (Instance == this)
+                Instance = null;
+        }
+
+        private void CreatePlacementPreviewRing()
+        {
+            _placementRingGo = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            _placementRingGo.name = "PlacementPreviewRing";
+            _placementRingGo.transform.SetParent(transform, false);
+            _placementRingGo.transform.localScale = new Vector3(5.6f, 0.06f, 5.6f);
+            Collider col = _placementRingGo.GetComponent<Collider>();
+            if (col != null) Destroy(col);
+
+            _placementRingRenderer = _placementRingGo.GetComponent<Renderer>();
+            Shader sh = Shader.Find("Universal Render Pipeline/Unlit");
+            if (sh == null) sh = Shader.Find("Sprites/Default");
+            Material mat = new Material(sh);
+            _placementRingRenderer.sharedMaterial = mat;
+            _placementRingRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            _placementRingGo.SetActive(false);
         }
 
         private void Update()
         {
             if (NetworkManager.Singleton == null || !NetworkManager.Singleton.IsListening || RTSMatchManager.Instance == null)
+            {
+                if (_placementRingGo != null && _placementRingGo.activeSelf)
+                    _placementRingGo.SetActive(false);
                 return;
+            }
 
             int myTeam = RTSMatchManager.Instance.GetLocalPlayerTeamId();
             if (myTeam < 0)
+            {
+                if (_placementRingGo != null && _placementRingGo.activeSelf)
+                    _placementRingGo.SetActive(false);
                 return; // Spectator mode
+            }
 
             if (!_focusedInitialBase)
             {
@@ -64,6 +118,7 @@ namespace RTS.Gameplay
             CleanupDeadSelections();
             HandleHotkeys(myTeam);
             HandleMouseControls(myTeam);
+            UpdatePlacementPreview(myTeam);
         }
 
         private void CleanupDeadSelections()
@@ -73,12 +128,151 @@ namespace RTS.Gameplay
                 if (SelectedUnits[i] == null || !SelectedUnits[i].IsSpawned)
                     SelectedUnits.RemoveAt(i);
             }
+
+            for (int g = 0; g < _controlGroups.Length; g++)
+            {
+                List<NetworkUnit> grp = _controlGroups[g];
+                for (int i = grp.Count - 1; i >= 0; i--)
+                {
+                    if (grp[i] == null || !grp[i].IsSpawned)
+                        grp.RemoveAt(i);
+                }
+            }
+        }
+
+        public int GetControlGroupCount(int groupOneBased)
+        {
+            int idx = groupOneBased - 1;
+            if (idx < 0 || idx >= _controlGroups.Length) return 0;
+            return _controlGroups[idx].Count;
+        }
+
+        public void AssignControlGroup(int groupOneBased, bool append)
+        {
+            int idx = groupOneBased - 1;
+            if (idx < 0 || idx >= _controlGroups.Length) return;
+
+            if (SelectedUnits.Count == 0)
+            {
+                if (NorthgardHUD.Instance != null)
+                    NorthgardHUD.Instance.ShowPlayerToast($"Grup {groupOneBased} için önce asker seçmelisin (Sol Tık / Kutu Seçimi)!", true);
+                return;
+            }
+
+            List<NetworkUnit> grp = _controlGroups[idx];
+            if (!append)
+                grp.Clear();
+
+            for (int i = 0; i < SelectedUnits.Count; i++)
+            {
+                NetworkUnit u = SelectedUnits[i];
+                if (u != null && u.IsSpawned && !grp.Contains(u))
+                    grp.Add(u);
+            }
+
+            if (NorthgardHUD.Instance != null)
+            {
+                NorthgardHUD.Instance.ShowPlayerToast(
+                    $"Grup [{groupOneBased}] Atandı ({grp.Count} Asker) — [{groupOneBased}] ile seç, çift basarak kamerayı odakla!",
+                    false);
+            }
+        }
+
+        public void RecallControlGroup(int groupOneBased, bool forceFocusCamera = false)
+        {
+            int idx = groupOneBased - 1;
+            if (idx < 0 || idx >= _controlGroups.Length) return;
+
+            CurrentMode = PlacementCommandMode.None;
+            List<NetworkUnit> grp = _controlGroups[idx];
+            if (grp.Count == 0)
+            {
+                if (NorthgardHUD.Instance != null)
+                    NorthgardHUD.Instance.ShowPlayerToast($"Grup [{groupOneBased}] boş — Asker seçip Shift+{groupOneBased} ile hızlı ata.", true);
+                return;
+            }
+
+            float now = Time.unscaledTime;
+            bool isDoubleTap = forceFocusCamera || (_lastRecalledGroup == groupOneBased && (now - _lastRecallTime) <= DoubleTapGroupWindow);
+            _lastRecalledGroup = groupOneBased;
+            _lastRecallTime = now;
+
+            ClearSelection();
+            Vector3 centroid = Vector3.zero;
+            for (int i = 0; i < grp.Count; i++)
+            {
+                NetworkUnit u = grp[i];
+                if (u != null && u.IsSpawned)
+                {
+                    SelectedUnits.Add(u);
+                    u.SetSelectedLocal(true);
+                    centroid += u.transform.position;
+                }
+            }
+
+            if (isDoubleTap && SelectedUnits.Count > 0 && RTSCameraController.Instance != null)
+            {
+                RTSCameraController.Instance.FocusWorldPoint(centroid / SelectedUnits.Count);
+            }
+        }
+
+        public void TryBeginPlacementMode(int myTeam, PlacementCommandMode mode)
+        {
+            if (mode == PlacementCommandMode.None || mode == PlacementCommandMode.RelocateNomadCamp)
+            {
+                CurrentMode = mode;
+                return;
+            }
+
+            BuildingType bType = mode == PlacementCommandMode.BuildNomadYurt ? BuildingType.NomadYurt
+                               : mode == PlacementCommandMode.BuildResourceOutpost ? BuildingType.ResourceOutpost
+                               : mode == PlacementCommandMode.BuildWarCamp ? BuildingType.WarCamp
+                               : mode == PlacementCommandMode.BuildHearth ? BuildingType.Hearth
+                               : BuildingType.Watchtower;
+
+            if (RTSMatchManager.Instance != null &&
+                !RTSMatchManager.Instance.CanConstructBuildingDetailed(myTeam, bType, out _, out string failReason))
+            {
+                if (NorthgardHUD.Instance != null)
+                    NorthgardHUD.Instance.ShowPlayerToast(failReason, true);
+                return;
+            }
+
+            CurrentMode = mode;
         }
 
         private void HandleHotkeys(int myTeam)
         {
             Keyboard kb = Keyboard.current;
             if (kb == null) return;
+
+            bool shift = kb.leftShiftKey.isPressed || kb.rightShiftKey.isPressed;
+            bool ctrl = kb.leftCtrlKey.isPressed || kb.rightCtrlKey.isPressed;
+            bool alt = kb.leftAltKey.isPressed || kb.rightAltKey.isPressed;
+
+            // 1..9 Quick Control Groups:
+            // - Shift+1..9 or Ctrl+1..9 => Assign current selection to Control Group 1..9 (Alt+1..9 appends)
+            // - Plain 1..9 => Select Control Group 1..9 (Double-tap 1..9 => Focus camera on group!)
+            UnityEngine.InputSystem.Controls.KeyControl[] digitKeys =
+            {
+                kb.digit1Key, kb.digit2Key, kb.digit3Key, kb.digit4Key, kb.digit5Key,
+                kb.digit6Key, kb.digit7Key, kb.digit8Key, kb.digit9Key
+            };
+
+            for (int i = 0; i < digitKeys.Length; i++)
+            {
+                if (digitKeys[i] != null && digitKeys[i].wasPressedThisFrame)
+                {
+                    int groupNum = i + 1;
+                    if (shift || ctrl)
+                        AssignControlGroup(groupNum, append: alt);
+                    else if (alt)
+                        AssignControlGroup(groupNum, append: true);
+                    else
+                        RecallControlGroup(groupNum);
+                    return;
+                }
+            }
 
             // Space: Jump camera to Nomadic Town Hall
             if (kb.spaceKey.wasPressedThisFrame)
@@ -88,24 +282,32 @@ namespace RTS.Gameplay
                     RTSCameraController.Instance.FocusWorldPoint(myTH.transform.position);
             }
 
-            // Unit Crafting Hotkeys: Q = Vanguard, W (with Shift) or Z/X/C — let's use Z/X/C so WASD stays pure camera!
+            // Unit Crafting Hotkeys: Z = Kalkanli, X = Okcu, C = Akinci
             if (kb.zKey.wasPressedThisFrame) RTSMatchManager.Instance.QueueUnitRpc(myTeam, (int)UnitType.Vanguard);
             if (kb.xKey.wasPressedThisFrame) RTSMatchManager.Instance.QueueUnitRpc(myTeam, (int)UnitType.Ranger);
             if (kb.cKey.wasPressedThisFrame) RTSMatchManager.Instance.QueueUnitRpc(myTeam, (int)UnitType.Raider);
 
-            // Building / Nomad Placement Hotkeys (1..5, R = Relocate Nomad Camp, V = Salvage Lowland Outposts, Esc = Cancel)
-            if (kb.digit1Key.wasPressedThisFrame) CurrentMode = PlacementCommandMode.BuildNomadYurt;
-            if (kb.digit2Key.wasPressedThisFrame) CurrentMode = PlacementCommandMode.BuildResourceOutpost;
-            if (kb.digit3Key.wasPressedThisFrame) CurrentMode = PlacementCommandMode.BuildWarCamp;
-            if (kb.digit4Key.wasPressedThisFrame) CurrentMode = PlacementCommandMode.BuildHearth;
-            if (kb.digit5Key.wasPressedThisFrame) CurrentMode = PlacementCommandMode.BuildWatchtower;
-            if (kb.rKey.wasPressedThisFrame) CurrentMode = PlacementCommandMode.RelocateNomadCamp;
+            // Building & Nomad Placement Hotkeys (Q / E / T / G / Y — leaves WASD for camera & 1..9 for Control Groups!)
+            if (kb.qKey.wasPressedThisFrame) TryBeginPlacementMode(myTeam, PlacementCommandMode.BuildNomadYurt);
+            if (kb.eKey.wasPressedThisFrame) TryBeginPlacementMode(myTeam, PlacementCommandMode.BuildResourceOutpost);
+            if (kb.tKey.wasPressedThisFrame) TryBeginPlacementMode(myTeam, PlacementCommandMode.BuildWarCamp);
+            if (kb.gKey.wasPressedThisFrame) TryBeginPlacementMode(myTeam, PlacementCommandMode.BuildHearth);
+            if (kb.yKey.wasPressedThisFrame) TryBeginPlacementMode(myTeam, PlacementCommandMode.BuildWatchtower);
+            if (kb.rKey.wasPressedThisFrame) TryBeginPlacementMode(myTeam, PlacementCommandMode.RelocateNomadCamp);
             if (kb.vKey.wasPressedThisFrame) RTSMatchManager.Instance.SalvageLowlandOutpostsRpc(myTeam);
-            if (kb.escapeKey.wasPressedThisFrame) CurrentMode = PlacementCommandMode.None;
+
+            if (kb.escapeKey.wasPressedThisFrame)
+            {
+                if (CurrentMode != PlacementCommandMode.None)
+                    CurrentMode = PlacementCommandMode.None;
+                else
+                    ClearSelection();
+            }
 
             // F: Select All Own Combat Units
             if (kb.fKey.wasPressedThisFrame)
             {
+                CurrentMode = PlacementCommandMode.None;
                 SelectAllOwnUnits(myTeam);
             }
         }
@@ -129,12 +331,17 @@ namespace RTS.Gameplay
             Mouse mouse = Mouse.current;
             if (mouse == null || Camera.main == null) return;
 
+            Keyboard kb = Keyboard.current;
+            bool additiveHeld = kb != null && (kb.leftCtrlKey.isPressed || kb.rightCtrlKey.isPressed ||
+                                               kb.leftShiftKey.isPressed || kb.rightShiftKey.isPressed);
+
             Vector2 mPos = mouse.position.ReadValue();
             bool overHUD = EventSystem.current != null && EventSystem.current.IsPointerOverGameObject();
 
             // Active Building / Nomad Relocation Placement Click
             if (CurrentMode != PlacementCommandMode.None)
             {
+                _isBoxDragging = false;
                 if (mouse.rightButton.wasPressedThisFrame)
                 {
                     CurrentMode = PlacementCommandMode.None;
@@ -146,13 +353,14 @@ namespace RTS.Gameplay
                     if (TryRaycastGround(mPos, out Vector3 hitPoint))
                     {
                         ExecutePlacementMode(myTeam, hitPoint);
-                        CurrentMode = PlacementCommandMode.None;
+                        if (!additiveHeld)
+                            CurrentMode = PlacementCommandMode.None;
                     }
                 }
                 return;
             }
 
-            // Left Mouse Selection / Drag Box
+            // Left Mouse Selection / Drag Box / Ctrl+Click / Double-Click
             if (mouse.leftButton.wasPressedThisFrame && !overHUD)
             {
                 _isBoxDragging = true;
@@ -166,18 +374,18 @@ namespace RTS.Gameplay
                 if (mouse.leftButton.wasReleasedThisFrame)
                 {
                     _isBoxDragging = false;
-                    if (Vector2.Distance(_dragStartScreen, _dragCurrentScreen) > 10f)
+                    if (Vector2.Distance(_dragStartScreen, _dragCurrentScreen) > DragPixelThreshold)
                     {
-                        SelectUnitsInBox(myTeam, GetScreenRect(_dragStartScreen, _dragCurrentScreen));
+                        SelectUnitsInBox(myTeam, GetScreenRect(_dragStartScreen, _dragCurrentScreen), additiveHeld);
                     }
                     else
                     {
-                        SelectSingleUnitUnderCursor(myTeam, mPos);
+                        HandleSingleOrDoubleClickUnit(myTeam, mPos, additiveHeld);
                     }
                 }
             }
 
-            // Right Mouse: Issue Infantry Line Formation Move / Attack Order!
+            // Right Mouse: Issue Infantry Line Formation Move / Node Capture Order!
             if (mouse.rightButton.wasPressedThisFrame && !overHUD)
             {
                 if (TryRaycastGround(mPos, out Vector3 worldTarget))
@@ -189,14 +397,98 @@ namespace RTS.Gameplay
                             ids[i] = SelectedUnits[i].NetworkObjectId;
 
                         RTSMatchManager.Instance.OrderFormationMoveRpc(myTeam, ids, worldTarget);
+
+                        if (BattleVFX.Instance != null)
+                        {
+                            Color tc = RTSTeamColors.GetColor(myTeam);
+                            BattleVFX.Instance.SpawnRing(worldTarget, 4.2f, 0.45f, new Color(tc.r, tc.g, tc.b, 0.85f));
+                        }
                     }
                     else if (RTSMatchManager.Instance.CurrentPhase == ClimatePhase.ScoutSetup)
                     {
-                        // Convenience: during 00 Scout Setup, right-clicking with no units selected moves your free Nomad Camp!
                         RTSMatchManager.Instance.RelocateNomadCampRpc(myTeam, worldTarget);
                     }
                 }
             }
+        }
+
+        private void UpdatePlacementPreview(int myTeam)
+        {
+            if (_placementRingGo == null) return;
+            if (CurrentMode == PlacementCommandMode.None || Mouse.current == null || Camera.main == null)
+            {
+                if (_placementRingGo.activeSelf)
+                    _placementRingGo.SetActive(false);
+                return;
+            }
+
+            Vector2 mPos = Mouse.current.position.ReadValue();
+            if (!TryRaycastGround(mPos, out Vector3 pt))
+            {
+                if (_placementRingGo.activeSelf)
+                    _placementRingGo.SetActive(false);
+                return;
+            }
+
+            bool valid = true;
+            float ringDiameter = 5.4f;
+
+            if (CurrentMode == PlacementCommandMode.BuildResourceOutpost)
+            {
+                ringDiameter = 10.5f;
+                NetworkResourceNode bestNode = FindNearestOwnedFreeNode(myTeam, pt, 25f);
+                if (bestNode != null)
+                {
+                    pt = bestNode.transform.position;
+                    valid = true;
+                }
+                else
+                {
+                    valid = false;
+                }
+            }
+            else
+            {
+                if (CurrentMode == PlacementCommandMode.RelocateNomadCamp) ringDiameter = 8.6f;
+                else if (CurrentMode == PlacementCommandMode.BuildWarCamp) ringDiameter = 6.2f;
+
+                if (IslandTerrainRuntime.Instance != null)
+                {
+                    pt.y = IslandTerrainRuntime.Instance.SampleWalkableSurfaceY(pt);
+                    if (IslandTerrainRuntime.Instance.IsPositionSubmerged(pt))
+                        valid = false;
+                    else if (!NavMesh.SamplePosition(pt, out _, 4.5f, 1 << 0))
+                        valid = false;
+                }
+            }
+
+            if (!_placementRingGo.activeSelf)
+                _placementRingGo.SetActive(true);
+
+            _placementRingGo.transform.position = pt + Vector3.up * 0.14f;
+            _placementRingGo.transform.localScale = new Vector3(ringDiameter, 0.06f, ringDiameter);
+
+            Color ringCol = valid ? new Color(0.22f, 0.95f, 0.46f, 0.85f) : new Color(1.0f, 0.28f, 0.24f, 0.85f);
+            RTSTeamColors.ApplyColor(_placementRingRenderer, ringCol);
+        }
+
+        private static NetworkResourceNode FindNearestOwnedFreeNode(int teamId, Vector3 targetPos, float maxDist)
+        {
+            NetworkResourceNode best = null;
+            float bestSq = maxDist * maxDist;
+            for (int i = 0; i < NetworkResourceNode.AllNodes.Count; i++)
+            {
+                NetworkResourceNode n = NetworkResourceNode.AllNodes[i];
+                if (n == null || !n.IsSpawned || n.OwnerPlayerId.Value != teamId || n.HasOutpost.Value || n.IsSubmerged())
+                    continue;
+                float dSq = (n.transform.position - targetPos).sqrMagnitude;
+                if (dSq < bestSq)
+                {
+                    bestSq = dSq;
+                    best = n;
+                }
+            }
+            return best;
         }
 
         private void ExecutePlacementMode(int myTeam, Vector3 worldPoint)
@@ -219,44 +511,164 @@ namespace RTS.Gameplay
                     RTSMatchManager.Instance.ConstructBuildingRpc(myTeam, (int)BuildingType.Watchtower, worldPoint);
                     break;
                 case PlacementCommandMode.RelocateNomadCamp:
-                    RTSMatchManager.Instance.RelocateNomadCampRpc(myTeam, worldTargetOrPoint(worldPoint));
+                    RTSMatchManager.Instance.RelocateNomadCampRpc(myTeam, worldPoint);
                     break;
             }
         }
 
-        private static Vector3 worldTargetOrPoint(Vector3 p) => p;
-
-        private void SelectSingleUnitUnderCursor(int myTeam, Vector2 screenPos)
+        private void HandleSingleOrDoubleClickUnit(int myTeam, Vector2 screenPos, bool additiveHeld)
         {
-            ClearSelection();
-            Ray ray = Camera.main.ScreenPointToRay(screenPos);
-            if (Physics.Raycast(ray, out RaycastHit hit, 250f))
+            NetworkUnit hitUnit = FindFriendlyUnitUnderCursor(myTeam, screenPos);
+            float now = Time.unscaledTime;
+
+            if (hitUnit != null)
             {
-                NetworkUnit u = hit.collider.GetComponentInParent<NetworkUnit>();
-                if (u != null && u.IsSpawned && u.OwnerTeamId.Value == myTeam)
+                // Double-click on a unit: select ALL visible on-screen friendly units of the same role!
+                if (_lastClickedUnit == hitUnit && (now - _lastUnitClickTime) <= DoubleClickWindow)
                 {
-                    SelectedUnits.Add(u);
-                    u.SetSelectedLocal(true);
+                    _lastClickedUnit = null;
+                    _lastUnitClickTime = -10f;
+                    SelectAllOnScreenUnitsOfType(myTeam, hitUnit.Role, hitUnit.IsScout.Value, additiveHeld);
+                    return;
+                }
+
+                _lastClickedUnit = hitUnit;
+                _lastUnitClickTime = now;
+
+                if (additiveHeld)
+                {
+                    // Ctrl + Left Click (or Shift + Left Click): toggle individual unit in selection!
+                    if (SelectedUnits.Contains(hitUnit))
+                    {
+                        SelectedUnits.Remove(hitUnit);
+                        hitUnit.SetSelectedLocal(false);
+                    }
+                    else
+                    {
+                        SelectedUnits.Add(hitUnit);
+                        hitUnit.SetSelectedLocal(true);
+                    }
+                }
+                else
+                {
+                    ClearSelection();
+                    SelectedUnits.Add(hitUnit);
+                    hitUnit.SetSelectedLocal(true);
+                }
+            }
+            else
+            {
+                _lastClickedUnit = null;
+                if (!additiveHeld)
+                    ClearSelection();
+            }
+        }
+
+        private void SelectAllOnScreenUnitsOfType(int myTeam, UnitType role, bool isScout, bool additive)
+        {
+            if (!additive)
+                ClearSelection();
+
+            Camera cam = Camera.main;
+            if (cam == null) return;
+
+            for (int i = 0; i < NetworkUnit.AllUnits.Count; i++)
+            {
+                NetworkUnit u = NetworkUnit.AllUnits[i];
+                if (u == null || !u.IsSpawned || u.OwnerTeamId.Value != myTeam) continue;
+                if (u.IsScout.Value != isScout || (!isScout && u.Role != role)) continue;
+
+                Vector3 sp = cam.WorldToScreenPoint(u.transform.position + Vector3.up * 1.0f);
+                if (sp.z <= 0f) continue;
+                if (sp.x >= 0f && sp.x <= Screen.width && sp.y >= 0f && sp.y <= Screen.height)
+                {
+                    if (!SelectedUnits.Contains(u))
+                    {
+                        SelectedUnits.Add(u);
+                        u.SetSelectedLocal(true);
+                    }
                 }
             }
         }
 
-        private void SelectUnitsInBox(int myTeam, Rect guiRect)
+        private NetworkUnit FindFriendlyUnitUnderCursor(int myTeam, Vector2 screenPos)
         {
-            ClearSelection();
+            Camera cam = Camera.main;
+            Ray ray = cam.ScreenPointToRay(screenPos);
+
+            // 1. Direct raycast against unit colliders (up to 950m so high camera zoom never misses!)
+            RaycastHit[] hits = Physics.RaycastAll(ray, 950f);
+            NetworkUnit bestRayUnit = null;
+            float bestRayDist = float.MaxValue;
+            for (int i = 0; i < hits.Length; i++)
+            {
+                if (hits[i].collider == null) continue;
+                NetworkUnit u = hits[i].collider.GetComponentInParent<NetworkUnit>();
+                if (u != null && u.IsSpawned && u.OwnerTeamId.Value == myTeam && hits[i].distance < bestRayDist)
+                {
+                    bestRayDist = hits[i].distance;
+                    bestRayUnit = u;
+                }
+            }
+            if (bestRayUnit != null)
+                return bestRayUnit;
+
+            // 2. Generous screen-space pick radius (30px scaled) so clicking slightly next to a moving unit always works!
+            float maxPickPixels = 30f * Mathf.Max(1f, Screen.width / 1920f);
+            float bestScreenSq = maxPickPixels * maxPickPixels;
+            NetworkUnit bestScreenUnit = null;
+
+            for (int i = 0; i < NetworkUnit.AllUnits.Count; i++)
+            {
+                NetworkUnit u = NetworkUnit.AllUnits[i];
+                if (u == null || !u.IsSpawned || u.OwnerTeamId.Value != myTeam) continue;
+
+                Vector3 chestScreen = cam.WorldToScreenPoint(u.transform.position + Vector3.up * 1.1f);
+                if (chestScreen.z <= 0f) continue;
+                float dSq = (new Vector2(chestScreen.x, chestScreen.y) - screenPos).sqrMagnitude;
+
+                Vector3 feetScreen = cam.WorldToScreenPoint(u.transform.position);
+                float dFeetSq = (new Vector2(feetScreen.x, feetScreen.y) - screenPos).sqrMagnitude;
+                float minSq = Mathf.Min(dSq, dFeetSq);
+
+                if (minSq < bestScreenSq)
+                {
+                    bestScreenSq = minSq;
+                    bestScreenUnit = u;
+                }
+            }
+
+            return bestScreenUnit;
+        }
+
+        private void SelectUnitsInBox(int myTeam, Rect guiRect, bool additive)
+        {
+            if (!additive)
+                ClearSelection();
+
+            // Pad selection box by 12px so units whose bodies touch the edge of the box are cleanly selected!
+            Rect padded = Rect.MinMaxRect(guiRect.xMin - 12f, guiRect.yMin - 12f, guiRect.xMax + 12f, guiRect.yMax + 12f);
+
             Camera cam = Camera.main;
             for (int i = 0; i < NetworkUnit.AllUnits.Count; i++)
             {
                 NetworkUnit u = NetworkUnit.AllUnits[i];
                 if (u == null || !u.IsSpawned || u.OwnerTeamId.Value != myTeam) continue;
 
-                Vector3 sp = cam.WorldToScreenPoint(u.transform.position);
-                if (sp.z < 0f) continue;
-                Vector2 guiPt = new Vector2(sp.x, Screen.height - sp.y);
-                if (guiRect.Contains(guiPt))
+                Vector3 spFeet = cam.WorldToScreenPoint(u.transform.position);
+                Vector3 spChest = cam.WorldToScreenPoint(u.transform.position + Vector3.up * 1.15f);
+                if (spFeet.z <= 0f && spChest.z <= 0f) continue;
+
+                Vector2 guiFeet = new Vector2(spFeet.x, Screen.height - spFeet.y);
+                Vector2 guiChest = new Vector2(spChest.x, Screen.height - spChest.y);
+
+                if (padded.Contains(guiFeet) || padded.Contains(guiChest))
                 {
-                    SelectedUnits.Add(u);
-                    u.SetSelectedLocal(true);
+                    if (!SelectedUnits.Contains(u))
+                    {
+                        SelectedUnits.Add(u);
+                        u.SetSelectedLocal(true);
+                    }
                 }
             }
         }
@@ -274,7 +686,7 @@ namespace RTS.Gameplay
         private bool TryRaycastGround(Vector2 screenPos, out Vector3 point)
         {
             Ray ray = Camera.main.ScreenPointToRay(screenPos);
-            RaycastHit[] hits = Physics.RaycastAll(ray, 300f);
+            RaycastHit[] hits = Physics.RaycastAll(ray, 950f);
             float bestDist = float.MaxValue;
             point = Vector3.zero;
             bool found = false;
@@ -282,7 +694,7 @@ namespace RTS.Gameplay
             for (int i = 0; i < hits.Length; i++)
             {
                 Collider col = hits[i].collider;
-                if (col == null || col.isTrigger) continue;
+                if (col == null || !col.enabled || col.isTrigger) continue;
                 if (col.GetComponentInParent<NetworkUnit>() != null) continue;
                 if (hits[i].distance < bestDist)
                 {

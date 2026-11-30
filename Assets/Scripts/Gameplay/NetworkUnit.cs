@@ -67,6 +67,57 @@ namespace RTS.Gameplay
             }
         }
 
+        /// <summary>
+        /// Tight capture ring formation directly inside a NetworkResourceNode's CaptureRadius
+        /// so all assigned units stand inside the ring and contribute full capture speed.
+        /// </summary>
+        public static void AssignNodeCaptureTargets(List<NetworkUnit> units, Vector3 nodePos, Vector3? facingOrigin = null)
+        {
+            if (units == null || units.Count == 0) return;
+
+            if (IslandTerrainRuntime.Instance != null)
+                nodePos = IslandTerrainRuntime.Instance.SnapToWalkableNavMesh(nodePos, 18f);
+
+            Vector3 centroid = Vector3.zero;
+            int validCount = 0;
+            for (int i = 0; i < units.Count; i++)
+            {
+                if (units[i] != null)
+                {
+                    centroid += units[i].transform.position;
+                    validCount++;
+                }
+            }
+            if (validCount == 0) return;
+            centroid /= validCount;
+
+            Vector3 origin = facingOrigin ?? centroid;
+            Vector3 forward = nodePos - origin;
+            forward.y = 0f;
+            if (forward.sqrMagnitude < 0.05f)
+                forward = Vector3.forward;
+            else
+                forward.Normalize();
+
+            int total = units.Count;
+            for (int i = 0; i < total; i++)
+            {
+                NetworkUnit u = units[i];
+                if (u == null) continue;
+
+                if (total == 1)
+                {
+                    u.ServerOrderMove(nodePos + forward * 1.2f, forward);
+                    continue;
+                }
+
+                float ringRadius = u.Role == UnitType.Ranger ? 2.6f : (i < 6 ? 4.2f : 6.4f);
+                float angle = (i / (float)Mathf.Min(total, 8)) * Mathf.PI * 2f;
+                Vector3 offset = new Vector3(Mathf.Cos(angle), 0f, Mathf.Sin(angle)) * ringRadius;
+                u.ServerOrderMove(nodePos + offset, forward);
+            }
+        }
+
         private static void PlaceRank(List<NetworkUnit> group, Vector3 rankCenter, Vector3 right, Vector3 forward, float spacing, int maxPerRow)
         {
             for (int i = 0; i < group.Count; i++)
@@ -209,7 +260,12 @@ namespace RTS.Gameplay
             if (_agent != null)
             {
                 _agent.enabled = true;
-                _agent.Warp(desiredPos);
+                bool warped = _agent.Warp(desiredPos);
+                if (!warped || !_agent.isOnNavMesh)
+                {
+                    _agent.enabled = false;
+                    return;
+                }
                 _agent.stoppingDistance = 0.8f;
                 _agent.angularSpeed = 540f;
                 _agent.acceleration = 28f;
@@ -276,7 +332,7 @@ namespace RTS.Gameplay
         {
             if (!IsServer) return;
             if (IslandTerrainRuntime.Instance != null)
-                targetPos = IslandTerrainRuntime.Instance.SnapToWalkableNavMesh(targetPos, 32f);
+                targetPos = IslandTerrainRuntime.Instance.SnapToWalkableNavMesh(targetPos, 38f);
 
             _moveDestination = targetPos;
             SyncedMoveTarget.Value = targetPos;
@@ -289,6 +345,34 @@ namespace RTS.Gameplay
             {
                 _agent.isStopped = false;
                 _agent.SetDestination(_moveDestination);
+            }
+        }
+
+        public void ServerOnSeasonalNavMeshUpdated()
+        {
+            if (!IsServer || !IsSpawned || IslandTerrainRuntime.Instance == null) return;
+
+            bool submerged = IslandTerrainRuntime.Instance.IsPositionSubmerged(transform.position);
+            if (!submerged)
+            {
+                Vector3 surfacePos = transform.position;
+                surfacePos.y = IslandTerrainRuntime.Instance.SampleWalkableSurfaceY(surfacePos);
+
+                if (_agent != null)
+                {
+                    if (!_agent.enabled || !_agent.isOnNavMesh || Mathf.Abs(transform.position.y - surfacePos.y) > 0.35f)
+                    {
+                        EnableAgentOnNavMesh(surfacePos);
+                    }
+
+                    if (_hasMoveOrder && _agent.enabled && _agent.isOnNavMesh)
+                    {
+                        _moveDestination = IslandTerrainRuntime.Instance.SnapToWalkableNavMesh(_moveDestination, 42f);
+                        SyncedMoveTarget.Value = _moveDestination;
+                        _agent.isStopped = false;
+                        _agent.SetDestination(_moveDestination);
+                    }
+                }
             }
         }
 
@@ -332,8 +416,8 @@ namespace RTS.Gameplay
             if (IsFloodMired.Value != submerged)
                 IsFloodMired.Value = submerged;
 
-            // EXPLICIT FLOOD SUBMERSION ("WHEN THE FLOOD EATS YOU"):
-            // Unit is mired (-55% speed), cannot attack, takes 28 HP/s drowning damage, and scrambles toward dry high ground!
+            // EXPLICIT WATER / FLOOD SUBMERSION ("WHEN THE FLOOD EATS YOU"):
+            // Unit is mired (-55% speed), cannot attack, takes 28 HP/s drowning damage, and scrambles toward dry ground!
             if (submerged)
             {
                 Health.Value -= 28f * dt;
@@ -343,15 +427,41 @@ namespace RTS.Gameplay
                     return;
                 }
 
-                if (_agent != null && _agent.enabled && _agent.isOnNavMesh && IslandTerrainRuntime.Instance != null)
+                if (IslandTerrainRuntime.Instance != null)
                 {
                     Vector3 escapePos = IslandTerrainRuntime.Instance.FindNearestDryHighground(transform.position);
                     _moveDestination = escapePos;
                     SyncedMoveTarget.Value = escapePos;
                     SyncedIsMoving.Value = true;
                     _hasMoveOrder = true;
+
+                    if (_agent != null && _agent.enabled && _agent.isOnNavMesh)
+                    {
+                        _agent.isStopped = false;
+                        _agent.SetDestination(escapePos);
+                    }
+                    else
+                    {
+                        // Water carved out NavMesh beneath unit: wade directly toward dry ground until re-entering walkable NavMesh!
+                        if (_agent != null && _agent.enabled)
+                            _agent.enabled = false;
+
+                        float wadeSpeed = (IsScout.Value ? 15.5f : Role == UnitType.Vanguard ? 6.8f : Role == UnitType.Ranger ? 8.0f : 11.5f) * 0.45f;
+                        Vector3 next = Vector3.MoveTowards(transform.position, escapePos, wadeSpeed * dt);
+                        next.y = IslandTerrainRuntime.Instance.SampleWalkableSurfaceY(next);
+                        FaceTowards(escapePos, dt);
+                        transform.position = next;
+                    }
+                }
+            }
+            else if (_agent != null && (!_agent.enabled || !_agent.isOnNavMesh))
+            {
+                // Unit just escaped water back onto dry land: re-engage NavMeshAgent!
+                EnableAgentOnNavMesh(transform.position);
+                if (_hasMoveOrder && _agent.enabled && _agent.isOnNavMesh)
+                {
                     _agent.isStopped = false;
-                    _agent.SetDestination(escapePos);
+                    _agent.SetDestination(_moveDestination);
                 }
             }
 

@@ -117,19 +117,48 @@ namespace RTS.Gameplay
             return true;
         }
 
-        /// <summary>Offset for the i-th follower building when a whole camp migrates (spread on two rings, not a 6.5 m pile).</summary>
+        /// <summary>
+        /// Offset for the i-th follower building when a whole camp migrates:
+        /// keeps followers strictly on the same dry plateau/citadel tier so Yurts & WarCamps never
+        /// spill off a cliff edge into floodwater and get stuck in a force-pack loop!
+        /// </summary>
         public static Vector3 MigrationOffset(int index, int total, Vector3 campDestination)
         {
+            IslandTerrainRuntime terrain = IslandTerrainRuntime.Instance;
+            bool onTightCrown = campDestination.y >= IslandTerrainRuntime.CentralCrownY - 1.2f;
+
             int perRing = 6;
             int ring = index / perRing;
             int inRing = index % perRing;
             int countInRing = Mathf.Min(perRing, total - ring * perRing);
-            Vector3 toFront = -campDestination;
-            toFront.y = 0f;
-            float baseAng = toFront.sqrMagnitude > 1f ? Mathf.Atan2(toFront.z, toFront.x) : 0f;
-            float ang = baseAng + (inRing + 0.5f) * (Mathf.PI * 2f / Mathf.Max(1, countInRing)) + ring * 0.5f;
-            float r = 14f + ring * 7f;
-            return new Vector3(Mathf.Cos(ang) * r, 0f, Mathf.Sin(ang) * r);
+
+            Vector3 toCenter = -campDestination;
+            toCenter.y = 0f;
+            float baseAng = toCenter.sqrMagnitude > 1f ? Mathf.Atan2(toCenter.z, toCenter.x) : 0f;
+            float ang = baseAng + (inRing + 0.5f) * (Mathf.PI * 2f / Mathf.Max(1, countInRing)) + ring * 0.45f;
+
+            float baseRadius = onTightCrown ? (6.8f + ring * 4.2f) : (13.0f + ring * 6.5f);
+            Vector3 dir = new Vector3(Mathf.Cos(ang), 0f, Mathf.Sin(ang));
+
+            if (terrain != null)
+            {
+                // Try full radius down to compact radius to guarantee staying on the same dry elevation shelf!
+                float[] scales = { 1.0f, 0.72f, 0.50f };
+                for (int s = 0; s < scales.Length; s++)
+                {
+                    Vector3 cand = campDestination + dir * (baseRadius * scales[s]);
+                    if (onTightCrown && new Vector2(cand.x, cand.z).sqrMagnitude > 19.0f * 19.0f)
+                    {
+                        Vector2 clamped = new Vector2(cand.x, cand.z).normalized * 18.0f;
+                        cand = new Vector3(clamped.x, campDestination.y, clamped.y);
+                    }
+                    cand = terrain.SnapToWalkableNavMesh(cand, 10f);
+                    if (Mathf.Abs(cand.y - campDestination.y) <= 1.8f && !terrain.IsPositionSubmerged(cand))
+                        return cand - campDestination;
+                }
+            }
+
+            return dir * (onTightCrown ? 6.0f : 11.0f);
         }
     }
 }

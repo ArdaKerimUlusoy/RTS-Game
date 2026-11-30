@@ -328,9 +328,15 @@ namespace RTS.Gameplay
         {
             NetClimateState c = ClimateNet.Value;
             c.PhaseTimeRemaining -= dt;
+
+            // Give extra 62s Early Warning before the Final Great Flood (Sea Tier 3 = 9.20m)
+            // so High Plateau teams have plenty of time to cross the Stone Bridges & Causeways to Central Crown!
+            bool nextIsFinalGreatFlood = ((ClimatePhase)c.NextPhase == ClimatePhase.Flood) && (c.PermanentWaterTier >= 2);
+            float warningLead = nextIsFinalGreatFlood ? Mathf.Max(Config.EarlyWarningLeadTime, 62f) : Config.EarlyWarningLeadTime;
+
             c.EarlyWarningActive = ((ClimatePhase)c.CurrentPhase != ClimatePhase.ScoutSetup) &&
                                    ((ClimatePhase)c.NextPhase != ClimatePhase.Temperate) &&
-                                   (c.PhaseTimeRemaining <= Config.EarlyWarningLeadTime);
+                                   (c.PhaseTimeRemaining <= warningLead);
 
             if (c.PhaseTimeRemaining <= 0f)
             {
@@ -795,6 +801,214 @@ namespace RTS.Gameplay
         }
 
         // =====================================================================
+        // DETAILED REQUIREMENT & AFFORDABILITY DIAGNOSTICS (UI + SERVER)
+        // =====================================================================
+
+        public static string FormatMissingResources(NetPlayerEconomyState ps, ResourceBundle cost)
+        {
+            List<string> missing = new List<string>(3);
+            if (ps.Food + 0.01f < cost.Food)
+                missing.Add($"{Mathf.CeilToInt(cost.Food - ps.Food)} Erzak");
+            if (ps.Timber + 0.01f < cost.Timber)
+                missing.Add($"{Mathf.CeilToInt(cost.Timber - ps.Timber)} Odun");
+            if (ps.GoldCoal + 0.01f < cost.GoldCoal)
+                missing.Add($"{Mathf.CeilToInt(cost.GoldCoal - ps.GoldCoal)} Altın");
+            return string.Join(", ", missing);
+        }
+
+        public bool CanQueueUnitDetailed(int teamId, UnitType unitType, out ResourceBundle cost, out string failReason)
+        {
+            cost = unitType == UnitType.Vanguard ? Config.VanguardCost
+                 : unitType == UnitType.Ranger ? Config.RangerCost
+                 : Config.RaiderCost;
+            failReason = "";
+
+            if (teamId < 0 || teamId >= PlayersNet.Count)
+            {
+                failReason = "İzleyici modundasın.";
+                return false;
+            }
+
+            NetPlayerEconomyState ps = PlayersNet[teamId];
+            if (ps.IsEliminated)
+            {
+                failReason = "Takımın elendi!";
+                return false;
+            }
+
+            if (ps.Food < cost.Food || ps.Timber < cost.Timber || ps.GoldCoal < cost.GoldCoal)
+            {
+                failReason = $"Yetersiz Kaynak! Eksik: {FormatMissingResources(ps, cost)}";
+                return false;
+            }
+
+            float neededSupply = unitType == UnitType.Raider ? Config.RaiderSupply : 1.0f;
+            if (ps.CurrentSupply + neededSupply > ps.SupplyCap)
+            {
+                failReason = $"Nüfus Dolu ({ps.CurrentSupply:F0}/{ps.SupplyCap})! Nüfus sınırı için [Q] Çadır (35 Odun, +5 Nüfus) kur.";
+                return false;
+            }
+
+            bool hasAnyProducer = false;
+            bool hasDeployedProducer = false;
+            bool hasQueueSlot = false;
+            for (int i = 0; i < NetworkBuilding.AllBuildings.Count; i++)
+            {
+                NetworkBuilding b = NetworkBuilding.AllBuildings[i];
+                if (b == null || !b.IsSpawned || b.OwnerTeamId.Value != teamId) continue;
+                if (b.BType == BuildingType.TownHall || b.BType == BuildingType.WarCamp)
+                {
+                    hasAnyProducer = true;
+                    if (b.CurrentTHState == TownHallState.Deployed)
+                    {
+                        hasDeployedProducer = true;
+                        if (b.CraftQueueCount.Value < 4)
+                            hasQueueSlot = true;
+                    }
+                }
+            }
+
+            if (!hasAnyProducer)
+            {
+                failReason = "Ana Kamp veya Savaş Kampı yok!";
+                return false;
+            }
+            if (!hasDeployedProducer)
+            {
+                failReason = "Ana Kamp şu an göç halinde! Asker eğitmek için kampın kurulmasını bekle.";
+                return false;
+            }
+            if (!hasQueueSlot)
+            {
+                failReason = "Üretim sırası dolu (4/4)! Ek sıra için [T] Savaş Kampı kur.";
+                return false;
+            }
+
+            return true;
+        }
+
+        public bool CanConstructBuildingDetailed(int teamId, BuildingType bType, out ResourceBundle cost, out string failReason)
+        {
+            cost = bType == BuildingType.NomadYurt ? Config.YurtCost
+                 : bType == BuildingType.ResourceOutpost ? Config.OutpostCost
+                 : bType == BuildingType.WarCamp ? Config.WarCampCost
+                 : bType == BuildingType.Hearth ? Config.HearthCost
+                 : Config.WatchtowerCost;
+            failReason = "";
+
+            if (teamId < 0 || teamId >= PlayersNet.Count)
+            {
+                failReason = "İzleyici modundasın.";
+                return false;
+            }
+
+            NetPlayerEconomyState ps = PlayersNet[teamId];
+            if (ps.IsEliminated)
+            {
+                failReason = "Takımın elendi!";
+                return false;
+            }
+
+            if (bType == BuildingType.WarCamp)
+            {
+                int currentCamps = 0;
+                for (int i = 0; i < NetworkBuilding.AllBuildings.Count; i++)
+                {
+                    var b = NetworkBuilding.AllBuildings[i];
+                    if (b != null && b.IsSpawned && b.OwnerTeamId.Value == teamId && b.BType == BuildingType.WarCamp)
+                        currentCamps++;
+                }
+                if (currentCamps >= Config.MaxWarCamps)
+                {
+                    failReason = $"Maksimum {Config.MaxWarCamps} Savaş Kampı kurulabilir ({currentCamps}/{Config.MaxWarCamps})!";
+                    return false;
+                }
+            }
+
+            if (ps.Food < cost.Food || ps.Timber < cost.Timber || ps.GoldCoal < cost.GoldCoal)
+            {
+                failReason = $"Yetersiz Kaynak! Eksik: {FormatMissingResources(ps, cost)}";
+                return false;
+            }
+
+            if (bType == BuildingType.ResourceOutpost)
+            {
+                int ownedTotal = 0;
+                int freeOwned = 0;
+                for (int i = 0; i < NetworkResourceNode.AllNodes.Count; i++)
+                {
+                    var n = NetworkResourceNode.AllNodes[i];
+                    if (n == null || !n.IsSpawned || n.OwnerPlayerId.Value != teamId || n.IsSubmerged()) continue;
+                    ownedTotal++;
+                    if (!n.HasOutpost.Value)
+                        freeOwned++;
+                }
+
+                if (freeOwned == 0)
+                {
+                    failReason = ownedTotal == 0
+                        ? "Önce askerlerinle bir Kaynak Noktasında durup bölgeyi ele geçirmelisin!"
+                        : "Ele geçirdiğin tüm kaynaklarda zaten Kaynak Kampı kurulu! Yeni bir kaynak noktası ele geçir.";
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        public bool CanUnlockUpgradeDetailed(int teamId, LineUpgradeFlags flag, out ResourceBundle cost, out string failReason)
+        {
+            cost = Config.LineUpgradeCost;
+            failReason = "";
+
+            if (teamId < 0 || teamId >= PlayersNet.Count)
+            {
+                failReason = "İzleyici modundasın.";
+                return false;
+            }
+
+            NetPlayerEconomyState ps = PlayersNet[teamId];
+            if (((LineUpgradeFlags)ps.UpgradesMask & flag) != 0)
+            {
+                failReason = "Bu geliştirme zaten açıldı!";
+                return false;
+            }
+
+            bool hasWarCamp = false;
+            for (int i = 0; i < NetworkBuilding.AllBuildings.Count; i++)
+            {
+                var b = NetworkBuilding.AllBuildings[i];
+                if (b != null && b.IsSpawned && b.OwnerTeamId.Value == teamId && b.BType == BuildingType.WarCamp)
+                {
+                    hasWarCamp = true;
+                    break;
+                }
+            }
+            if (!hasWarCamp)
+            {
+                failReason = "Geliştirme açmak için önce [T] Savaş Kampı (20 Erzak, 65 Odun, 25 Altın) kurmalısın!";
+                return false;
+            }
+
+            if (ps.Food < cost.Food || ps.Timber < cost.Timber || ps.GoldCoal < cost.GoldCoal)
+            {
+                failReason = $"Yetersiz Kaynak! Eksik: {FormatMissingResources(ps, cost)}";
+                return false;
+            }
+
+            return true;
+        }
+
+        [Rpc(SendTo.ClientsAndHost)]
+        private void PlayerActionFeedbackRpc(int teamId, string message, bool isError)
+        {
+            if (GetLocalPlayerTeamId() == teamId && NorthgardHUD.Instance != null)
+            {
+                NorthgardHUD.Instance.ShowPlayerToast(message, isError);
+            }
+        }
+
+        // =====================================================================
         // MULTIPLAYER NGO SERVER RPC COMMANDS (Used by Host, Clients & AI!)
         // =====================================================================
 
@@ -811,13 +1025,40 @@ namespace RTS.Gameplay
                         selected.Add(u);
                 }
             }
-            InfantryFormationHelper.AssignFormationTargets(selected, destination);
+
+            // If right-clicking directly near a ResourceNode, form a tight capture perimeter inside the ring!
+            bool nearNode = false;
+            Vector3 nodePos = destination;
+            for (int i = 0; i < NetworkResourceNode.AllNodes.Count; i++)
+            {
+                NetworkResourceNode n = NetworkResourceNode.AllNodes[i];
+                if (n != null && n.IsSpawned && (n.transform.position - destination).sqrMagnitude <= 11f * 11f)
+                {
+                    nearNode = true;
+                    nodePos = n.transform.position;
+                    break;
+                }
+            }
+
+            if (nearNode)
+                InfantryFormationHelper.AssignNodeCaptureTargets(selected, nodePos);
+            else
+                InfantryFormationHelper.AssignFormationTargets(selected, destination);
         }
 
         [Rpc(SendTo.Server, RequireOwnership = false)]
         public void QueueUnitRpc(int teamId, int unitTypeInt)
         {
-            ServerTryQueueUnit(teamId, (UnitType)unitTypeInt);
+            UnitType uType = (UnitType)unitTypeInt;
+            if (!CanQueueUnitDetailed(teamId, uType, out _, out string reason))
+            {
+                PlayerActionFeedbackRpc(teamId, reason, true);
+                return;
+            }
+            if (ServerTryQueueUnit(teamId, uType) && CurrentPhase == ClimatePhase.ScoutSetup)
+            {
+                PlayerActionFeedbackRpc(teamId, "Asker sıraya alındı — 00 Keşif bitince üretim başlar!", false);
+            }
         }
 
         public bool ServerTryQueueUnit(int teamId, UnitType unitType)
@@ -868,7 +1109,19 @@ namespace RTS.Gameplay
         [Rpc(SendTo.Server, RequireOwnership = false)]
         public void ConstructBuildingRpc(int teamId, int buildingTypeInt, Vector3 targetPos)
         {
-            ServerTryConstructBuilding(teamId, (BuildingType)buildingTypeInt, targetPos);
+            BuildingType bType = (BuildingType)buildingTypeInt;
+            if (!CanConstructBuildingDetailed(teamId, bType, out _, out string reason))
+            {
+                PlayerActionFeedbackRpc(teamId, reason, true);
+                return;
+            }
+            if (!ServerTryConstructBuilding(teamId, bType, targetPos))
+            {
+                string posErr = bType == BuildingType.ResourceOutpost
+                    ? "Tıkladığın yerin 25m yakınında ele geçirdiğin boş bir Kaynak Noktası yok!"
+                    : "Bu noktaya bina kurulamaz (su altında veya geçersiz zemin)!";
+                PlayerActionFeedbackRpc(teamId, posErr, true);
+            }
         }
 
         public bool ServerTryConstructBuilding(int teamId, BuildingType bType, Vector3 targetPos)
@@ -963,12 +1216,27 @@ namespace RTS.Gameplay
         public void ServerRelocateNomadCamp(int teamId, Vector3 destination)
         {
             if (!IsServer) return;
+            if (IslandTerrainRuntime.Instance != null)
+                destination = IslandTerrainRuntime.Instance.SnapToWalkableNavMesh(destination, 35f);
 
-            // Announce only when the camp actually starts a new migration (AI re-issues orders while rolling)
             NetworkBuilding hall = RTSPlayerController.FindTeamTownHall(teamId);
-            if (hall != null && hall.CurrentTHState == TownHallState.Deployed &&
-                (hall.transform.position - destination).sqrMagnitude > 12f * 12f)
-                ServerAnnounce(MatchEventKind.CampRelocating, teamId, 0, destination);
+            if (hall != null)
+            {
+                if (hall.CurrentTHState == TownHallState.Deployed)
+                {
+                    Vector2 delta = new Vector2(hall.transform.position.x - destination.x, hall.transform.position.z - destination.z);
+                    if (delta.sqrMagnitude < 9.0f * 9.0f && !hall.IsWaterlogged.Value)
+                        return; // Already settled here: never pack up and resettle on the same spot!
+
+                    ServerAnnounce(MatchEventKind.CampRelocating, teamId, 0, destination);
+                }
+                else
+                {
+                    Vector2 destDelta = new Vector2(hall.SyncedDestination.Value.x - destination.x, hall.SyncedDestination.Value.z - destination.z);
+                    if (destDelta.sqrMagnitude < 7.5f * 7.5f)
+                        return; // Already migrating to this destination!
+                }
+            }
 
             int followerTotal = 0;
             for (int i = 0; i < NetworkBuilding.AllBuildings.Count; i++)
@@ -1016,7 +1284,11 @@ namespace RTS.Gameplay
         [Rpc(SendTo.Server, RequireOwnership = false)]
         public void SalvageLowlandOutpostsRpc(int teamId)
         {
-            ServerSalvageLowlandOutposts(teamId);
+            int count = ServerSalvageLowlandOutposts(teamId);
+            if (count > 0)
+                PlayerActionFeedbackRpc(teamId, $"{count} alçak Kaynak Kampı söküldü (+%50 Odun ve Altın iade edildi)!", false);
+            else
+                PlayerActionFeedbackRpc(teamId, "Sökülecek alçak vadi/kıyı Kaynak Kampı bulunamadı.", true);
         }
 
         public int ServerSalvageLowlandOutposts(int teamId)
@@ -1025,12 +1297,20 @@ namespace RTS.Gameplay
             NetPlayerEconomyState ps = PlayersNet[teamId];
             int salvaged = 0;
 
+            // On Final Great Flood warning (PermanentWaterTier >= 2), even High Plateau outposts (8.4m) will drown at 9.2m!
+            NetClimateState c = ClimateNet.Value;
+            bool finalFloodSoon = c.PermanentWaterTier >= 2 &&
+                                  ((ClimatePhase)c.CurrentPhase == ClimatePhase.Flood || (ClimatePhase)c.NextPhase == ClimatePhase.Flood);
+            float salvageBelowY = finalFloodSoon
+                ? IslandTerrainRuntime.CentralCrownY - 0.8f
+                : IslandTerrainRuntime.HighPlateauY - 0.5f;
+
             for (int i = 0; i < NetworkResourceNode.AllNodes.Count; i++)
             {
                 var n = NetworkResourceNode.AllNodes[i];
                 if (n == null || !n.IsSpawned || n.OwnerPlayerId.Value != teamId || !n.HasOutpost.Value)
                     continue;
-                if (n.transform.position.y < IslandTerrainRuntime.HighPlateauY - 0.5f)
+                if (n.transform.position.y < salvageBelowY)
                 {
                     n.HasOutpost.Value = false;
                     ps.Timber += Config.OutpostCost.Timber * 0.5f;
@@ -1051,7 +1331,13 @@ namespace RTS.Gameplay
         [Rpc(SendTo.Server, RequireOwnership = false)]
         public void UnlockLineUpgradeRpc(int teamId, int upgradeFlagInt)
         {
-            ServerTryUnlockUpgrade(teamId, (LineUpgradeFlags)upgradeFlagInt);
+            LineUpgradeFlags flag = (LineUpgradeFlags)upgradeFlagInt;
+            if (!CanUnlockUpgradeDetailed(teamId, flag, out _, out string reason))
+            {
+                PlayerActionFeedbackRpc(teamId, reason, true);
+                return;
+            }
+            ServerTryUnlockUpgrade(teamId, flag);
         }
 
         public bool ServerTryUnlockUpgrade(int teamId, LineUpgradeFlags flag)

@@ -14,20 +14,20 @@ using RTS.Simulation;
 namespace RTS.EditorTools
 {
     /// <summary>
-    /// V3 Deep 520m x 460m Matte Island Builder + Baked NavMeshSurface:
-    /// - 100% Matte URP Materials & Zero-Alpha Terrain Splat Textures (eliminates plastic sun glare completely!)
-    /// - 513x513 Sculpted Terrain with 4 Rich Shore Shipwreck Peninsulas, 4 Valleys, 2 Bridge-less Shallow River Fords,
-    ///   4 Towering High Plateaus behind 16m Blocking Mountain Walls, 4 Carved Passes, 2 High Stone Bridges, and Central Crown Citadel
-    /// - Real Baked NavMeshSurface + NavMeshAgent on Units/Caravans + NavMeshObstacle Bridge Parapets & Winter Avalanches
-    /// - Crisp 3D Overhead Billboard Labels on Units, Buildings, Shipwrecks, and Map Chokepoints
+    /// V4 Sculpted 520m x 460m Matte Island Builder + Multi-Season Dynamic Water/Ice/Avalanche NavMesh:
+    /// - ZERO ugly graybox slope cubes: 100% sculpted sheer basalt cliffs, ridged alpine walls, and narrow carved canyon passes!
+    /// - True 12m Mountain Pass Chokepoints sealed wall-to-wall by Winter Avalanches
+    /// - PhysicsColliders NavMeshSurface + OceanSubmersionVolume + RiverWaterVolume + Solid Walkable Winter Ice Colliders
+    /// - Automated Multi-Season NavMesh Verification (Temperate Fords, Winter Avalanches & Ice, Drought Dry Riverbed)
     /// </summary>
     [InitializeOnLoad]
     public static class GrayboxGameBuilderEditor
     {
         private const string PrefabDir = "Assets/Prefabs/Graybox";
         private const string MatDir = "Assets/Prefabs/Graybox/Materials";
-        private const string BuilderStampKey = "RTS_NomadicIsland_BuilderStamp_V3";
-        private const string CurrentStamp = "V3_3_FlushBridgesAndStaticModifiers";
+        private const string BuilderStampKey = "RTS_NomadicIsland_BuilderStamp_V4";
+        private const string CurrentStamp = "V4_1_SheerCliffsCanyonsAndDynamicWaterNav";
+        private const int TargetBuilderVersion = 4;
 
         // Massive 520m x 460m Island: X in [-260..260], Z in [-230..230], Y in [-4..20] (height scale = 24m)
         private const float TerrainOriginX = -260f;
@@ -40,6 +40,12 @@ namespace RTS.EditorTools
         static GrayboxGameBuilderEditor()
         {
             EditorApplication.delayCall += AutoUpgradeIfNeeded;
+            EditorSceneManager.sceneOpened += OnSceneOpened;
+        }
+
+        private static void OnSceneOpened(Scene scene, OpenSceneMode mode)
+        {
+            EditorApplication.delayCall += AutoUpgradeIfNeeded;
         }
 
         private static void AutoUpgradeIfNeeded()
@@ -48,10 +54,13 @@ namespace RTS.EditorTools
                 return;
 
             string last = EditorPrefs.GetString(BuilderStampKey, "");
-            if (last != CurrentStamp || Object.FindFirstObjectByType<RTSMatchManager>() == null)
+            IslandTerrainRuntime runtime = Object.FindFirstObjectByType<IslandTerrainRuntime>();
+            bool outdatedScene = runtime == null || runtime.BuilderVersion < TargetBuilderVersion || Object.FindFirstObjectByType<RTSMatchManager>() == null;
+
+            if (last != CurrentStamp || outdatedScene)
             {
                 EditorPrefs.SetString(BuilderStampKey, CurrentStamp);
-                Debug.Log("[RTS Island Builder V3] Building 520x460m Matte Terrain, Shallow River Fords, Shore Shipwrecks & Baked NavMesh...");
+                Debug.Log("[RTS Island Builder V4] Sculpting Sheer Cliffs, Canyon Chokepoints, Dynamic Seasonal Water NavMesh & NGO Prefabs...");
                 BuildCompleteGrayboxGame();
             }
         }
@@ -73,14 +82,14 @@ namespace RTS.EditorTools
             Material oceanWater = GetOrCreateMatteMaterial("M_MatteOceanWater", new Color(0.11f, 0.36f, 0.54f));
             Material shallowWater = GetOrCreateMatteMaterial("M_MatteRiverWater", new Color(0.16f, 0.48f, 0.64f));
             Material winterIce = GetOrCreateMatteMaterial("M_MatteGlacialIce", new Color(0.72f, 0.86f, 0.94f));
-            Material cliffRock = GetOrCreateMatteMaterial("M_MatteBasaltCliff", new Color(0.30f, 0.29f, 0.31f));
+            Material cliffRock = GetOrCreateMatteMaterial("M_MatteBasaltCliff", new Color(0.28f, 0.27f, 0.30f));
             Material stoneBridge = GetOrCreateMatteMaterial("M_MatteStoneBridge", new Color(0.45f, 0.41f, 0.36f));
             Material trunkMat = GetOrCreateMatteMaterial("M_MatteTreeTrunk", new Color(0.35f, 0.24f, 0.15f));
             Material foliageMat = GetOrCreateMatteMaterial("M_MattePineFoliage", new Color(0.20f, 0.43f, 0.22f));
             Material terrainMat = GetOrCreateMatteTerrainMaterial("M_MatteTerrainURP");
             Material unlitRingMat = GetOrCreateUnlitMaterial("M_UnlitIndicatorV3", new Color(0.28f, 0.88f, 0.98f));
 
-            // 1. Build All 8 NGO Prefabs (with NavMeshAgents & 3D Overhead Labels!)
+            // 1. Build All 8 NGO Prefabs
             GameObject unitPrefab = CreateUnitPrefab(baseMatte, darkTimber, unlitRingMat);
             GameObject thPrefab = CreateBuildingPrefab("NGO_TownHall", BuildingType.TownHall, baseMatte, darkTimber, unlitRingMat);
             GameObject yurtPrefab = CreateBuildingPrefab("NGO_NomadYurt", BuildingType.NomadYurt, baseMatte, darkTimber, unlitRingMat);
@@ -90,13 +99,13 @@ namespace RTS.EditorTools
             GameObject nodePrefab = CreateResourceNodePrefab(baseMatte, darkTimber, trunkMat, foliageMat, cliffRock);
             GameObject subPrefab = CreateSubEventPrefab(baseMatte, unlitRingMat);
 
-            // 2. Sculpt 513x513 Deep 520x460m Island TerrainData (with zero-alpha matte splat textures!)
+            // 2. Sculpt 513x513 Deep 520x460m Island TerrainData (Sheer Cliffs + Narrow Carved Mountain Pass Canyons!)
             TerrainData terrainData = CreateOrUpdateSculptedTerrainAsset();
 
             AssetDatabase.SaveAssets();
             AssetDatabase.Refresh();
 
-            // 3. Build Scene + Bake Real NavMeshSurface!
+            // 3. Build Active Scene + Bake Multi-Season Verified NavMeshSurface!
             BuildSculptedIslandScene(
                 terrainData, terrainMat, oceanWater, shallowWater, winterIce, cliffRock, stoneBridge, trunkMat, foliageMat,
                 unitPrefab, thPrefab, yurtPrefab, campPrefab, hearthPrefab, towerPrefab, nodePrefab, subPrefab);
@@ -104,7 +113,7 @@ namespace RTS.EditorTools
             EditorPrefs.SetString(BuilderStampKey, CurrentStamp);
             EditorSceneManager.MarkSceneDirty(SceneManager.GetActiveScene());
             EditorSceneManager.SaveOpenScenes();
-            Debug.Log("[RTS Island Builder V3] 520x460m Matte Island + Baked NavMesh + Shallow Fords + Shipwrecks + 3D Labels Ready!");
+            Debug.Log("[RTS Island Builder V4] Sheer Cliffs + Carved Canyon Passes + Multi-Season Water/Ice/Avalanche NavMesh Ready!");
         }
 
         private static void EnsureDirectories()
@@ -117,9 +126,6 @@ namespace RTS.EditorTools
                 AssetDatabase.CreateFolder(PrefabDir, "Materials");
         }
 
-        /// <summary>
-        /// Creates a 100% matte URP Lit material with Specular Highlights & Environment Reflections disabled!
-        /// </summary>
         private static Material GetOrCreateMatteMaterial(string name, Color color)
         {
             string path = $"{MatDir}/{name}.mat";
@@ -191,7 +197,7 @@ namespace RTS.EditorTools
         }
 
         // =====================================================================
-        // 513x513 DEEP 520x460m ISLAND TERRAIN GENERATOR
+        // V4 513x513 SCULPTED TERRAIN (SHEER CLIFFS + NARROW CANYON CHOKEPOINTS)
         // =====================================================================
 
         private static TerrainData CreateOrUpdateSculptedTerrainAsset()
@@ -225,10 +231,10 @@ namespace RTS.EditorTools
             }
             td.SetHeights(0, 0, heights);
 
-            // IMPORTANT: Alpha = 0.0f on every diffuse pixel so URP Terrain/Lit has ZERO mirror gloss!!
+            // Alpha = 0.0f on every diffuse pixel prevents URP Terrain/Lit mirror glare!
             TerrainLayer sandLayer = GetOrCreateMatteTerrainLayer("TL_MatteSandV3", new Color(0.68f, 0.59f, 0.40f, 0f), new Color(0.60f, 0.51f, 0.34f, 0f));
             TerrainLayer grassLayer = GetOrCreateMatteTerrainLayer("TL_MatteGrassV3", new Color(0.26f, 0.44f, 0.22f, 0f), new Color(0.21f, 0.38f, 0.19f, 0f));
-            TerrainLayer cliffLayer = GetOrCreateMatteTerrainLayer("TL_MatteCliffV3", new Color(0.30f, 0.29f, 0.31f, 0f), new Color(0.23f, 0.22f, 0.25f, 0f));
+            TerrainLayer cliffLayer = GetOrCreateMatteTerrainLayer("TL_MatteCliffV3", new Color(0.27f, 0.26f, 0.29f, 0f), new Color(0.20f, 0.19f, 0.22f, 0f));
             TerrainLayer plateauLayer = GetOrCreateMatteTerrainLayer("TL_MatteHighlandV3", new Color(0.33f, 0.47f, 0.28f, 0f), new Color(0.28f, 0.41f, 0.24f, 0f));
 
             td.terrainLayers = new[] { sandLayer, grassLayer, cliffLayer, plateauLayer };
@@ -239,23 +245,47 @@ namespace RTS.EditorTools
             for (int az = 0; az < aRes; az++)
             {
                 float v = az / (float)(aRes - 1);
+                float wz = Mathf.Lerp(TerrainOriginZ, TerrainOriginZ + TerrainSizeZ, v);
+                float absZ = Mathf.Abs(wz);
+
                 for (int ax = 0; ax < aRes; ax++)
                 {
                     float u = ax / (float)(aRes - 1);
+                    float wx = Mathf.Lerp(TerrainOriginX, TerrainOriginX + TerrainSizeX, u);
+                    float absX = Mathf.Abs(wx);
+
                     float worldY = td.GetInterpolatedHeight(u, v) + TerrainOriginY;
                     float steepness = td.GetSteepness(u, v);
 
                     float wSand = 0f, wGrass = 0f, wCliff = 0f, wPlateau = 0f;
 
-                    if (steepness > 26f || worldY > 11.8f)
-                        wCliff = Mathf.Clamp01((steepness - 20f) / 15f + (worldY > 11.8f ? 0.9f : 0f));
+                    // Crisp dark basalt rock on all steep cliff faces & high jagged alpine ridge crests
+                    if (steepness > 24f || worldY > 11.6f)
+                        wCliff = Mathf.Clamp01((steepness - 19f) / 13f + (worldY > 11.6f ? 0.92f : 0f));
 
-                    if (worldY < 1.85f)
+                    // Highlight carved Mountain Pass roads, Shallow Fords, and Drought Ramps as sandy-ochre trails!
+                    bool onPassTrail = Mathf.Abs(absX - 96f) < 5.2f && absZ >= 86f && absZ <= 125f;
+                    bool onCoastalTrail = Mathf.Abs(absZ - 148f) < 4.8f && absX >= 152f && absX <= 179f;
+                    bool onShallowFord = (Mathf.Abs(wz - 88f) < 6.5f || Mathf.Abs(wz + 88f) < 6.5f) && absX < 32f;
+
+                    if (worldY < 1.95f)
+                    {
                         wSand = 1.0f - wCliff * 0.65f;
+                    }
+                    else if (onPassTrail || onCoastalTrail || onShallowFord)
+                    {
+                        float rem = Mathf.Max(0f, 1.0f - wCliff);
+                        wSand = rem * 0.68f;
+                        wGrass = rem * 0.32f;
+                    }
                     else if (worldY < 6.2f)
+                    {
                         wGrass = 1.0f - wCliff;
+                    }
                     else
+                    {
                         wPlateau = 1.0f - wCliff;
+                    }
 
                     float sum = wSand + wGrass + wCliff + wPlateau + 0.0001f;
                     alpha[az, ax, 0] = wSand / sum;
@@ -269,15 +299,21 @@ namespace RTS.EditorTools
             return td;
         }
 
+        private static float RidgedNoise(float x, float z)
+        {
+            float n1 = 1f - Mathf.Abs(Mathf.PerlinNoise(x * 0.055f + 3.1f, z * 0.055f + 7.4f) * 2f - 1f);
+            float n2 = 1f - Mathf.Abs(Mathf.PerlinNoise(x * 0.13f + 11.7f, z * 0.13f + 4.9f) * 2f - 1f);
+            return n1 * 0.7f + n2 * 0.3f;
+        }
+
         private static float EvaluateDeepIslandElevation(float x, float z)
         {
             float absX = Mathf.Abs(x);
             float absZ = Mathf.Abs(z);
 
-            // 1. Organic 520x460m Island Coastline + 4 Jutting Corner Shore Peninsulas!
-            float coastNoise = (Mathf.PerlinNoise(x * 0.014f + 5.2f, z * 0.014f + 9.7f) - 0.5f) * 0.12f;
+            // 1. Organic 520x460m Island Coastline + 4 Jutting Corner Shore Peninsulas
+            float coastNoise = (Mathf.PerlinNoise(x * 0.014f + 5.2f, z * 0.014f + 9.7f) - 0.5f) * 0.11f;
             float baseEllipse = Mathf.Sqrt((x / 236f) * (x / 236f) + (z / 202f) * (z / 202f));
-            // Corner peninsulas around (±192, ±138) extend the shore coves cleanly
             float cornerDist = Mathf.Sqrt(Mathf.Pow((absX - 192f) / 48f, 2f) + Mathf.Pow((absZ - 138f) / 48f, 2f));
             float peninsulaBoost = SmoothStep(1.1f, 0.4f, cornerDist) * 0.22f;
 
@@ -286,88 +322,111 @@ namespace RTS.EditorTools
                 return -3.4f; // Deep Ocean Floor
 
             // Outer Shore Shelf (Y = 1.0m)
-            float shoreMask = SmoothStep(1.05f, 0.88f, radial);
+            float shoreMask = SmoothStep(1.05f, 0.90f, radial);
             float h = Mathf.Lerp(-3.4f, IslandTerrainRuntime.OuterCoastY, shoreMask);
 
-            // 2. Gentle Walkable Rise from Outer Shore (1.0m) into Wide Lowland Valleys (3.2m)
-            float valleyMask = SmoothStep(168f, 136f, absX) * SmoothStep(184f, 152f, absZ);
+            // 2. Walkable Rise from Outer Shore (1.0m) into Wide Mid-Lowland Valleys (3.2m)
+            float valleyMask = SmoothStep(168f, 138f, absX) * SmoothStep(115f, 102f, absZ);
             h = Mathf.Lerp(h, IslandTerrainRuntime.LowlandValleyY, valleyMask);
 
-            // Tactical rolling knolls inside valleys (gentle walkable micro-hills + blocking mid-valley rock outcroppings!)
-            h += (Mathf.PerlinNoise(x * 0.028f + 2.1f, z * 0.028f + 8.3f) - 0.5f) * 0.55f * valleyMask;
+            // Gentle rolling micro-relief inside valleys + sculpted central valley rock knoll at (|X|~134, Z~0)
+            h += (Mathf.PerlinNoise(x * 0.028f + 2.1f, z * 0.028f + 8.3f) - 0.5f) * 0.45f * valleyMask;
+            float valleyKnoll = SmoothStep(19f, 9f, Mathf.Sqrt(Mathf.Pow(absX - 134f, 2f) + Mathf.Pow(z * 0.85f, 2f)));
+            h += valleyKnoll * (8.5f + RidgedNoise(x, z) * 2.2f);
 
-            // Mid-valley tactical blocking hillock between North & South Valleys (at |X| ~ 132, Z ~ 0) so valleys have flanking lanes!
-            float valleyHill = Mathf.Exp(-Mathf.Pow((absX - 134f) / 14f, 2f) - Mathf.Pow(z / 18f, 2f));
-            h += valleyHill * 9.5f;
-
-            // 3. Towering North & South High Plateaus (|X| in 24..156, |Z| in 118..188) => Y = 8.4m
-            // Extends inward to |X| = 26 so the 108m Stone Bridges bury >25m deep into flat High Plateau ground on BOTH sides!
-            float platX = SmoothStep(18f, 27f, absX) * SmoothStep(166f, 148f, absX);
-            float platZ = SmoothStep(108f, 124f, absZ) * SmoothStep(196f, 180f, absZ);
+            // 3. Towering High Plateaus (|X| in 22..158, |Z| in 114..189) => Flat Playable Y = 8.4m
+            // Sheer 65-degree cliff drop on all 4 sides (3.6m transition width -> >55 deg natural rock cliff!)
+            float platX = SmoothStep(20.5f, 24.5f, absX) * SmoothStep(160.5f, 156.5f, absX);
+            float platZ = SmoothStep(112.5f, 116.5f, absZ) * SmoothStep(191.5f, 187.0f, absZ);
             float platMask = platX * platZ;
             h = Mathf.Max(h, Mathf.Lerp(-2f, IslandTerrainRuntime.HighPlateauY, platMask));
 
-            // Walkable Outer Shore -> High Plateau Coastal Ramps (at |X| ~ 156, |Z| ~ 145) so Shore settlers can evacuate straight up!
-            float shoreRampZ = Mathf.Exp(-Mathf.Pow((absZ - 146f) / 15f, 2f));
-            if (shoreRampZ > 0.2f && absX >= 136f && absX <= 182f)
+            // 4. CONTINUOUS SCULPTED ALPINE MOUNTAIN RIDGE WALLS (|Z| ~ 113.5, |X| in 21..159)
+            // Spans the ENTIRE Plateau-Valley border with ZERO side gaps, punctured ONLY by the 4 Narrow 12m Canyon Passes at |X| = 96!
+            float distPassX = Mathf.Abs(absX - 96f);
+            float passWallCut = SmoothStep(5.8f, 9.8f, distPassX); // 0 inside 11.6m canyon floor, 1.0 on canyon walls!
+            float ridgeSpanX = SmoothStep(19.5f, 23.0f, absX) * SmoothStep(161.5f, 157.5f, absX);
+            float ridgeBandZ = SmoothStep(9.0f, 3.2f, Mathf.Abs(absZ - 113.5f));
+            float cragHeight = 6.2f + RidgedNoise(x, z) * 3.1f;
+
+            // Extra towering Canyon Gate Crag Shoulders flanking left & right of each Mountain Pass!
+            float gateShoulder = SmoothStep(6.8f, 10.5f, distPassX) * SmoothStep(21.0f, 13.0f, distPassX)
+                               * SmoothStep(14.0f, 4.5f, Mathf.Abs(absZ - 109.0f));
+            h += (ridgeBandZ * ridgeSpanX * cragHeight + gateShoulder * 3.2f) * passWallCut;
+
+            // CARVED NARROW MOUNTAIN PASS CANYON ROAD (|X| = 96, |Z| in 85..125, 11.6m floor width, smooth ~8 deg grade!)
+            if (distPassX < 9.5f && absZ >= 83f && absZ <= 127f)
             {
-                float rt = 1f - Mathf.InverseLerp(138f, 180f, absX);
+                float canyonFloorBlend = 1f - SmoothStep(5.4f, 8.8f, distPassX);
+                float pt = SmoothStep(85f, 124f, absZ);
+                float passRoadY = Mathf.Lerp(IslandTerrainRuntime.LowlandValleyY, IslandTerrainRuntime.HighPlateauY, pt);
+                h = Mathf.Lerp(h, passRoadY, canyonFloorBlend);
+            }
+
+            // Narrow Outer Shore -> High Plateau Evacuation Trail (|Z| = 148, |X| in 151..180, 10m wide)
+            float distCoastTrailZ = Mathf.Abs(absZ - 148f);
+            if (distCoastTrailZ < 8.5f && absX >= 150f && absX <= 182f)
+            {
+                float trailBlend = 1f - SmoothStep(4.6f, 7.8f, distCoastTrailZ);
+                float rt = 1f - SmoothStep(152f, 179f, absX);
                 float rampY = Mathf.Lerp(IslandTerrainRuntime.OuterCoastY, IslandTerrainRuntime.HighPlateauY, rt);
-                h = Mathf.Lerp(h, rampY, shoreRampZ * 0.95f);
+                h = Mathf.Lerp(h, rampY, trailBlend);
             }
 
-            // 4. STEEP 15m BLOCKING MOUNTAIN RIDGE WALLS wrapping Plateau Valley Edges (|Z| ~ 114)!
-            // Punctured ONLY by the 4 wide walkable Mountain Pass Ramps at |X| = 96!
-            float passOpening = 1f - Mathf.Exp(-Mathf.Pow((absX - 96f) / 15.5f, 2f));
-            float innerMountainWall = Mathf.Exp(-Mathf.Pow((absZ - 114f) / 7.5f, 2f))
-                                    * SmoothStep(26f, 38f, absX) * SmoothStep(154f, 140f, absX);
-            h += innerMountainWall * passOpening * 7.2f;
-
-            // Smooth ~16-degree Walkable Mountain Pass Ramps at |X| = 96, |Z| in 84..130!
-            float passLaneX = Mathf.Exp(-Mathf.Pow((absX - 96f) / 12.5f, 2f));
-            if (passLaneX > 0.2f && absZ >= 82f && absZ <= 132f)
-            {
-                float pt = Mathf.InverseLerp(84f, 128f, absZ);
-                float passY = Mathf.Lerp(IslandTerrainRuntime.LowlandValleyY, IslandTerrainRuntime.HighPlateauY, pt);
-                h = Mathf.Lerp(h, passY, passLaneX * 0.96f);
-            }
-
-            // 5. Winding S-Curve Central River Gorge & Central Lake Basin!
-            // Narrows cleanly to 16m half-width near the Stone Bridges (|Z| > 135) so plateau bridge abutments stay solid!
-            float bridgePinch = SmoothStep(165f, 125f, absZ);
-            float riverCenterX = Mathf.Sin(z * 0.022f) * 8.0f * bridgePinch;
+            // 5. Steep-Walled Winding Central River Gorge & Central Lake Basin (Floor Y = 0.35m)
+            float bridgePinch = SmoothStep(165f, 122f, absZ);
+            float riverCenterX = Mathf.Sin(z * 0.022f) * 6.5f * bridgePinch;
             float distRiver = Mathf.Abs(x - riverCenterX);
             float distOrigin = Mathf.Sqrt(x * x + z * z);
 
-            float gorgeHalfWidth = Mathf.Lerp(18f, 30f, bridgePinch);
-            float riverCarve = SmoothStep(gorgeHalfWidth, gorgeHalfWidth * 0.5f, distRiver) * SmoothStep(194f, 174f, absZ);
-            float lakeCarve = SmoothStep(58f, 40f, distOrigin);
+            float gorgeHalfWidth = Mathf.Lerp(17.5f, 23.5f, bridgePinch);
+            // Sharp 4m riverbank drop (steep ~60 deg cliff banks!) except where Fords & Ramps are carved below
+            float riverCarve = SmoothStep(gorgeHalfWidth + 2.2f, gorgeHalfWidth - 2.0f, distRiver) * SmoothStep(194f, 178f, absZ);
+            float lakeCarve = SmoothStep(53f, 48.5f, distOrigin);
             float gorgeMask = Mathf.Max(riverCarve, lakeCarve);
-            h = Mathf.Lerp(h, 0.35f, gorgeMask * 0.94f);
+            h = Mathf.Lerp(h, IslandTerrainRuntime.RiverbedY, gorgeMask);
 
-            // 6. TWO BRIDGE-LESS SHALLOW RIVER FORDS at Z = +88 and Z = -88!
-            float fordBandZ = Mathf.Max(
-                Mathf.Exp(-Mathf.Pow((z - 88f) / 11.5f, 2f)),
-                Mathf.Exp(-Mathf.Pow((z + 88f) / 11.5f, 2f)));
-
-            if (fordBandZ > 0.18f && distRiver <= 42f)
+            // 6. TWO BRIDGE-LESS SHALLOW RIVER FORD CHOKEPOINTS (Z = +88 and Z = -88, Y = 1.68m!)
+            float distFordZ = Mathf.Min(Mathf.Abs(z - 88f), Mathf.Abs(z + 88f));
+            if (distFordZ < 10.5f && distRiver <= 35f)
             {
-                float bankT = SmoothStep(14f, 36f, distRiver);
+                float fordBlendZ = 1f - SmoothStep(5.8f, 9.6f, distFordZ);
+                float bankT = SmoothStep(18f, 32f, distRiver);
                 float fordProfileY = Mathf.Lerp(IslandTerrainRuntime.ShallowFordY, IslandTerrainRuntime.LowlandValleyY, bankT);
-                h = Mathf.Lerp(h, fordProfileY, fordBandZ * 0.96f);
+                h = Mathf.Lerp(h, fordProfileY, fordBlendZ);
             }
 
-            // 7. Towering Central Crown Citadel Island at (0, 0) => flat Y = 11.2m inside radius 23m!
-            float crownMask = SmoothStep(36f, 23f, distOrigin);
+            // 7. FOUR DROUGHT / WINTER RIVERBED ENTRY RAMPS (|Z| = 44, |X| in 15..36)
+            // Underwater & blocked in Temperate; opens into dry riverbed shortcut in Drought & onto solid Ice in Winter!
+            float distDroughtRampZ = Mathf.Abs(absZ - 44f);
+            if (distDroughtRampZ < 9.5f && absX >= 14f && absX <= 38f)
+            {
+                float drBlend = 1f - SmoothStep(5.2f, 8.6f, distDroughtRampZ);
+                float drT = SmoothStep(16f, 35f, absX);
+                float drY = Mathf.Lerp(IslandTerrainRuntime.RiverbedY, IslandTerrainRuntime.LowlandValleyY, drT);
+                h = Mathf.Lerp(h, drY, drBlend);
+            }
+
+            // 8. Towering Central Crown Citadel Island at (0, 0) => Flat Y = 11.2m inside radius 23m!
+            float crownMask = SmoothStep(27.5f, 22.8f, distOrigin);
             h = Mathf.Lerp(h, IslandTerrainRuntime.CentralCrownY, crownMask);
 
-            // Walkable East/West Shallow Lake Causeway Fords to Central Crown (at Z ~ 0, |X| in 20..62)
-            float crownFordZ = Mathf.Exp(-Mathf.Pow(z / 10.5f, 2f));
-            if (crownFordZ > 0.2f && absX >= 18f && absX <= 64f)
+            // 9. Narrow East/West Shallow Lake Causeway Fords to Central Crown (Z = 0, |X| in 20..58)
+            if (absZ < 9.0f && absX >= 19f && absX <= 60f)
             {
-                float cft = 1f - Mathf.InverseLerp(20f, 60f, absX);
-                float cfY = Mathf.Lerp(IslandTerrainRuntime.ShallowFordY + 0.15f, IslandTerrainRuntime.CentralCrownY, cft);
-                h = Mathf.Max(h, Mathf.Lerp(h, cfY, crownFordZ * 0.95f));
+                float cfBlend = 1f - SmoothStep(4.8f, 8.2f, absZ);
+                float cfY;
+                if (absX >= 42f)
+                {
+                    float tBank = SmoothStep(42f, 57f, absX);
+                    cfY = Mathf.Lerp(IslandTerrainRuntime.CrownFordY, IslandTerrainRuntime.LowlandValleyY, tBank);
+                }
+                else
+                {
+                    float tCrown = 1f - SmoothStep(21f, 42f, absX);
+                    cfY = Mathf.Lerp(IslandTerrainRuntime.CrownFordY, IslandTerrainRuntime.CentralCrownY, tCrown);
+                }
+                h = Mathf.Max(h, Mathf.Lerp(h, cfY, cfBlend));
             }
 
             return h;
@@ -389,7 +448,7 @@ namespace RTS.EditorTools
                 {
                     float n = Mathf.PerlinNoise(x * 0.22f, y * 0.22f);
                     Color px = Color.Lerp(c1, c2, n);
-                    px.a = 0.0f; // CRITICAL: Alpha = 0 prevents URP Terrain/Lit smoothness mirror glare!
+                    px.a = 0.0f;
                     tex.SetPixel(x, y, px);
                 }
             }
@@ -421,16 +480,16 @@ namespace RTS.EditorTools
         }
 
         // =====================================================================
-        // PREFAB BUILDERS (NavMeshAgent + 3D Overhead Labels + Shipwrecks)
+        // PREFAB BUILDERS
         // =====================================================================
 
         private static GameObject CreateUnitPrefab(Material teamMat, Material darkMat, Material unlitRingMat)
         {
             GameObject root = new GameObject("NGO_Unit");
             CapsuleCollider col = root.AddComponent<CapsuleCollider>();
-            col.center = new Vector3(0f, 1.0f, 0f);
-            col.radius = 0.65f;
-            col.height = 2.0f;
+            col.center = new Vector3(0f, 1.1f, 0f);
+            col.radius = 0.95f; // Generous click hitbox for responsive RTS selection!
+            col.height = 2.2f;
 
             NavMeshAgent agent = root.AddComponent<NavMeshAgent>();
             agent.radius = 0.72f;
@@ -476,7 +535,7 @@ namespace RTS.EditorTools
             var radar = CreatePrim(PrimitiveType.Cylinder, "ScoutRadarRing", scoutRoot.transform, new Vector3(0f, 0.08f, 0f), new Vector3(6.0f, 0.03f, 6.0f), unlitRingMat, false);
             scoutRoot.SetActive(false);
 
-            GameObject selRing = CreatePrim(PrimitiveType.Cylinder, "SelectionRing", root.transform, new Vector3(0f, 0.08f, 0f), new Vector3(2.3f, 0.04f, 2.3f), unlitRingMat, false);
+            GameObject selRing = CreatePrim(PrimitiveType.Cylinder, "SelectionRing", root.transform, new Vector3(0f, 0.08f, 0f), new Vector3(2.4f, 0.05f, 2.4f), unlitRingMat, false);
             selRing.SetActive(false);
 
             Transform hbFill = CreateMiniHealthBar(root.transform, new Vector3(0f, 2.75f, 0f), 1.6f, darkMat, unlitRingMat);
@@ -599,13 +658,14 @@ namespace RTS.EditorTools
         {
             GameObject root = new GameObject("NGO_ResourceNode");
             SphereCollider col = root.AddComponent<SphereCollider>();
-            col.radius = 2.8f;
+            col.radius = 3.2f;
             col.center = new Vector3(0f, 1.3f, 0f);
 
             root.AddComponent<NetworkObject>();
             NetworkResourceNode node = root.AddComponent<NetworkResourceNode>();
+            node.CaptureRadius = 12.5f;
 
-            GameObject ring = CreatePrim(PrimitiveType.Cylinder, "TerritoryRing", root.transform, new Vector3(0f, 0.08f, 0f), new Vector3(9.6f, 0.04f, 9.6f), litMat, false);
+            GameObject ring = CreatePrim(PrimitiveType.Cylinder, "TerritoryRing", root.transform, new Vector3(0f, 0.08f, 0f), new Vector3(11.0f, 0.04f, 11.0f), litMat, false);
 
             Material wheatMat = GetOrCreateMatteMaterial("M_MatteWheatV3", new Color(0.84f, 0.70f, 0.24f));
             Material goldMat = GetOrCreateMatteMaterial("M_MatteGoldVeinV3", new Color(0.95f, 0.78f, 0.18f));
@@ -625,7 +685,6 @@ namespace RTS.EditorTools
             CreatePrim(PrimitiveType.Cube, "CoalRock1", oreRoot.transform, new Vector3(-0.6f, 1.0f, 0f), new Vector3(2.0f, 2.0f, 1.8f), rockMat, false).transform.localRotation = Quaternion.Euler(14f, 28f, -10f);
             CreatePrim(PrimitiveType.Cube, "GoldCrystal1", oreRoot.transform, new Vector3(0.8f, 1.3f, 0.3f), new Vector3(1.1f, 2.3f, 1.1f), goldMat, false).transform.localRotation = Quaternion.Euler(-12f, 40f, 16f);
 
-            // Shore Bonus Shipwreck Hull & Broken Mast!
             GameObject wreckRoot = new GameObject("ShipwreckBonusVisual");
             wreckRoot.transform.SetParent(root.transform, false);
             var hull = CreatePrim(PrimitiveType.Cube, "WreckedShipHull", wreckRoot.transform, new Vector3(-2.6f, 0.7f, -1.8f), new Vector3(2.2f, 1.3f, 5.2f), darkTimber, false);
@@ -692,7 +751,7 @@ namespace RTS.EditorTools
         }
 
         // =====================================================================
-        // SCENE ASSEMBLY + NAVMESH BAKING
+        // SCENE ASSEMBLY + MULTI-SEASON NAVMESH BAKING & VERIFICATION
         // =====================================================================
 
         private static void BuildSculptedIslandScene(
@@ -707,6 +766,7 @@ namespace RTS.EditorTools
 
             GameObject worldRoot = new GameObject("IslandGrayboxWorld");
             IslandTerrainRuntime runtime = worldRoot.AddComponent<IslandTerrainRuntime>();
+            runtime.BuilderVersion = TargetBuilderVersion;
 
             Light sun = Object.FindFirstObjectByType<Light>();
             if (sun != null)
@@ -727,51 +787,38 @@ namespace RTS.EditorTools
             ter.drawInstanced = true;
             runtime.SculptedTerrain = ter;
 
-            // 2. High Stone Choke Bridges (Z = ±158, Top Surface = 8.55m, embedded 26m deep into flat 8.40m Plateaus + Split T-Junction Parapets!)
+            // 2. High Stone Choke Bridges (Z = ±158, Top Surface = 8.55m, embedded into flat 8.40m Plateaus)
             BuildNavSafeStoneBridge(worldRoot.transform, "NorthStoneBridge_Choke", new Vector3(0f, 8.10f, 158f), new Vector3(106f, 0.90f, 15f), innerSideIsSouth: true, bridgeMat, rockMat);
             BuildNavSafeStoneBridge(worldRoot.transform, "SouthStoneBridge_Choke", new Vector3(0f, 8.10f, -158f), new Vector3(106f, 0.90f, 15f), innerSideIsSouth: false, bridgeMat, rockMat);
 
-            // Exact Point-to-Point Causeways linking Bridge T-Junctions (Z = ±155, Top Y = 8.54m) seamlessly into Central Crown Citadel (Z = ±14, Top Y = 11.19m)!
+            // Crown Causeways linking Bridge T-Junctions (Z = ±155) seamlessly into Central Crown Citadel (Z = ±14)
             BuildExactSpanCauseway(worldRoot.transform, "CrownCauseway_North",
                 new Vector3(0f, 8.54f, 155f), new Vector3(0f, 11.19f, 14f), width: 13.5f, thickness: 1.0f, bridgeMat, rockMat);
             BuildExactSpanCauseway(worldRoot.transform, "CrownCauseway_South",
                 new Vector3(0f, 8.54f, -155f), new Vector3(0f, 11.19f, -14f), width: 13.5f, thickness: 1.0f, bridgeMat, rockMat);
 
-            // 3. Bridge-less Shallow River Ford Chokepoint Boulders & Landmark Signs (Z = ±88, Y = 1.65m)
-            BuildShallowFordLandmarks(worldRoot.transform, rockMat);
+            // 3. Invisible NavMesh Cliff Wall Volumes (ZERO ugly graybox cubes! Enforces 100% airtight Mountain Pass & Bridge chokepoints!)
+            BuildInvisibleCliffWallVolumes(worldRoot.transform);
 
-            // 4. Blocking Mountain Ridge Crags (with NavMeshObstacle carving along cliff rims, leaving Passes wide open!)
-            GameObject cliffsRoot = new GameObject("BlockingMountainCrags");
-            cliffsRoot.transform.SetParent(worldRoot.transform, false);
-            float[] ridgeXs = { -138f, -124f, -68f, -52f, 52f, 68f, 124f, 138f };
-            float[] ridgeZs = { 114f, -114f };
-            for (int iz = 0; iz < ridgeZs.Length; iz++)
-            {
-                for (int ix = 0; ix < ridgeXs.Length; ix++)
-                {
-                    Vector3 p = new Vector3(ridgeXs[ix], 0f, ridgeZs[iz]);
-                    p.y = ter.SampleHeight(p) + TerrainOriginY + 1.4f;
-                    var crag = CreatePrim(PrimitiveType.Cube, $"CliffBlocker_{iz}_{ix}", cliffsRoot.transform, p, new Vector3(12f, 7.5f, 9f), rockMat, true);
-                    crag.transform.rotation = Quaternion.Euler(7f * ((ix % 2 == 0) ? 1 : -1), ix * 29f, 5f);
-                    MarkStaticUnwalkable(crag);
-                }
-            }
+            // 4. Landmark Signs for Chokepoints (Mountain Passes, Shallow Fords, Stone Bridges, Central Crown)
+            BuildShallowFordLandmarks(worldRoot.transform, bridgeMat);
+            BuildMountainPassLandmarks(worldRoot.transform);
+            CreateMapLandmarkSign(worldRoot.transform, new Vector3(0f, 15.5f, 0f), "★ MERKEZ TAÇ KALESİ ★\n(Son Selden Korunan Zirve)", new Color(1f, 0.86f, 0.32f), 0.30f);
+            CreateMapLandmarkSign(worldRoot.transform, new Vector3(0f, 13.0f, 158f), "KUZEY TAŞ KÖPRÜSÜ (Dar Geçit)", new Color(0.85f, 0.90f, 0.95f), 0.24f);
+            CreateMapLandmarkSign(worldRoot.transform, new Vector3(0f, 13.0f, -158f), "GÜNEY TAŞ KÖPRÜSÜ (Dar Geçit)", new Color(0.85f, 0.90f, 0.95f), 0.24f);
 
-            //Landmark Labels for Central Crown & Mountain Passes
-            CreateMapLandmarkSign(worldRoot.transform, new Vector3(0f, 15.5f, 0f), "★ CENTRAL CROWN CITADEL ★\n(Final Flood Safe Peak)", new Color(1f, 0.86f, 0.32f), 0.30f);
-            CreateMapLandmarkSign(worldRoot.transform, new Vector3(0f, 13.0f, 158f), "NORTH STONE BRIDGE (Dry Choke)", new Color(0.85f, 0.90f, 0.95f), 0.24f);
-            CreateMapLandmarkSign(worldRoot.transform, new Vector3(0f, 13.0f, -158f), "SOUTH STONE BRIDGE (Dry Choke)", new Color(0.85f, 0.90f, 0.95f), 0.24f);
-
-            // 5. Stylized Seasonal Forest Groves across Valleys, Shores & Plateaus
+            // 5. Stylized Seasonal Forest Groves (marked IgnoreFromBuild so foliage never affects NavMesh)
             GameObject grovesRoot = new GameObject("SeasonalForestGroves");
             grovesRoot.transform.SetParent(worldRoot.transform, false);
+            MarkIgnoreFromNavMesh(grovesRoot);
+
             Vector2[] groveCenters =
             {
-                new Vector2(-135f, 75f), new Vector2(-135f, -75f), new Vector2(135f, 75f), new Vector2(135f, -75f),
-                new Vector2(-62f, 45f), new Vector2(-62f, -45f), new Vector2(62f, 45f), new Vector2(62f, -45f),
-                new Vector2(-125f, 168f), new Vector2(125f, 168f), new Vector2(-125f, -168f), new Vector2(125f, -168f),
-                new Vector2(-65f, 168f), new Vector2(65f, 168f), new Vector2(-65f, -168f), new Vector2(65f, -168f),
-                new Vector2(-210f, 98f), new Vector2(-210f, -98f), new Vector2(210f, 98f), new Vector2(210f, -98f)
+                new Vector2(-135f, 72f), new Vector2(-135f, -72f), new Vector2(135f, 72f), new Vector2(135f, -72f),
+                new Vector2(-64f, 48f), new Vector2(-64f, -48f), new Vector2(64f, 48f), new Vector2(64f, -48f),
+                new Vector2(-128f, 168f), new Vector2(128f, 168f), new Vector2(-128f, -168f), new Vector2(128f, -168f),
+                new Vector2(-62f, 168f), new Vector2(62f, 168f), new Vector2(-62f, -168f), new Vector2(62f, -168f),
+                new Vector2(-210f, 102f), new Vector2(-210f, -102f), new Vector2(210f, 102f), new Vector2(210f, -102f)
             };
 
             System.Random treeRng = new System.Random(2026);
@@ -779,8 +826,8 @@ namespace RTS.EditorTools
             {
                 for (int t = 0; t < 5; t++)
                 {
-                    float ox = ((float)treeRng.NextDouble() - 0.5f) * 16f;
-                    float oz = ((float)treeRng.NextDouble() - 0.5f) * 16f;
+                    float ox = ((float)treeRng.NextDouble() - 0.5f) * 15f;
+                    float oz = ((float)treeRng.NextDouble() - 0.5f) * 15f;
                     Vector3 tp = new Vector3(groveCenters[g].x + ox, 0f, groveCenters[g].y + oz);
                     tp.y = ter.SampleHeight(tp) + TerrainOriginY;
                     float sc = 1.1f + (float)treeRng.NextDouble() * 0.55f;
@@ -789,62 +836,81 @@ namespace RTS.EditorTools
                 }
             }
 
-            // 6. BAKE REAL NAVMESHSURFACE BEFORE ADDING DYNAMIC WATER / AVALANCHES!
-            NavMeshSurface navSurface = worldRoot.AddComponent<NavMeshSurface>();
-            navSurface.collectObjects = CollectObjects.Children;
-            navSurface.BuildNavMesh();
-
-            // Automated NavMesh Connectivity Verification across Bridges, Causeways, Passes & Shallow Fords!
-            VerifyNavMeshConnectivity(ter);
-
-            // 7. Dynamic Climate Layers (Carving Obstacles for Winter Avalanches & Flooded Shallow Fords!)
-            GameObject riverStrip = CreatePrim(PrimitiveType.Cube, "RiverWaterStrip", worldRoot.transform, new Vector3(0f, 1.45f, 0f), new Vector3(110f, 0.25f, 360f), riverMat, false);
+            // 6. Dynamic Seasonal Water, Solid Winter Ice & Canyon-Sealing Avalanche Layers
+            GameObject riverStrip = CreatePrim(PrimitiveType.Cube, "RiverWaterStrip", worldRoot.transform,
+                new Vector3(0f, IslandTerrainRuntime.RiverWaterSurfaceY, 0f), new Vector3(114f, 0.16f, 356f), riverMat, false);
+            MarkIgnoreFromNavMesh(riverStrip);
             runtime.RiverWaterStrip = riverStrip.transform;
 
+            GameObject oceanPlane = CreatePrim(PrimitiveType.Cube, "RisingIslandOcean", worldRoot.transform,
+                new Vector3(0f, -0.6f, 0f), new Vector3(900f, 0.4f, 820f), oceanMat, false);
+            MarkIgnoreFromNavMesh(oceanPlane);
+            runtime.WaterPlane = oceanPlane.transform;
+
+            // Solid Walkable Winter Ice Sheet (Top Surface = 1.62m, real BoxColliders enabled so units skate ON TOP of the ice!)
             GameObject iceRoot = new GameObject("FrozenIceBridgesRoot");
             iceRoot.transform.SetParent(worldRoot.transform, false);
-            CreatePrim(PrimitiveType.Cylinder, "FrozenCentralLake", iceRoot.transform, new Vector3(0f, 1.95f, 0f), new Vector3(110f, 0.25f, 110f), iceMat, false);
-            CreatePrim(PrimitiveType.Cube, "FrozenRiverChannel", iceRoot.transform, new Vector3(0f, 1.92f, 0f), new Vector3(55f, 0.25f, 310f), iceMat, false);
+            var iceLake = CreatePrim(PrimitiveType.Cylinder, "FrozenCentralLake", iceRoot.transform,
+                new Vector3(0f, IslandTerrainRuntime.FrozenIceSurfaceY - 0.15f, 0f), new Vector3(108f, 0.15f, 108f), iceMat, false);
+            BoxCollider lakeCol = iceLake.AddComponent<BoxCollider>();
+            lakeCol.size = new Vector3(0.92f, 2.0f, 0.92f);
+            MarkWalkableSurface(iceLake);
+
+            var iceRiver = CreatePrim(PrimitiveType.Cube, "FrozenRiverChannel", iceRoot.transform,
+                new Vector3(0f, IslandTerrainRuntime.FrozenIceSurfaceY - 0.15f, 0f), new Vector3(58f, 0.30f, 316f), iceMat, true);
+            MarkWalkableSurface(iceRiver);
             iceRoot.SetActive(false);
             runtime.FrozenIceBridgesRoot = iceRoot;
 
-            // Winter Avalanche Blockers (Carve the 4 Mountain Passes CLOSED on NavMesh during Winter!)
-            GameObject avRoot = new GameObject("AvalancheBlockersRoot");
-            avRoot.transform.SetParent(worldRoot.transform, false);
-            Vector3[] passCenters =
-            {
-                new Vector3(-96f, 5.8f, 108f), new Vector3(96f, 5.8f, 108f),
-                new Vector3(-96f, 5.8f, -108f), new Vector3(96f, 5.8f, -108f)
-            };
-            for (int p = 0; p < passCenters.Length; p++)
-            {
-                var slide = CreatePrim(PrimitiveType.Sphere, $"Avalanche_{p}", avRoot.transform, passCenters[p], new Vector3(26f, 8.5f, 12f), iceMat, true);
-                AddCarvingObstacle(slide);
-                WorldBillboardLabel.Attach(slide.transform, new Vector3(0f, 0.8f, 0f), "AVALANCHE! (Pass Blocked)", new Color(0.75f, 0.92f, 1f), 0.14f);
-            }
+            // Winter Avalanche Canyon Blockers (Wall-to-Wall Snow/Rockslide inside each narrow 12m Mountain Pass Canyon at |X|=96, |Z|=106!)
+            GameObject avRoot = BuildAvalancheCanyonBlockers(worldRoot.transform, iceMat, rockMat);
             avRoot.SetActive(false);
             runtime.AvalancheBlockersRoot = avRoot;
 
-            // Shallow Ford Flood Gates (Carve Shallow Fords CLOSED for dry pathing during Floods!)
+            // Shallow Ford Flood Gates
             GameObject fordGates = new GameObject("ShallowFordFloodGatesRoot");
             fordGates.transform.SetParent(worldRoot.transform, false);
-            Vector3[] fordGatePositions = { new Vector3(-28f, 2.5f, 88f), new Vector3(28f, 2.5f, 88f), new Vector3(-28f, 2.5f, -88f), new Vector3(28f, 2.5f, -88f) };
+            Vector3[] fordGatePositions = { new Vector3(0f, 2.5f, 88f), new Vector3(0f, 2.5f, -88f) };
             for (int f = 0; f < fordGatePositions.Length; f++)
             {
                 GameObject gate = new GameObject($"FordFloodGate_{f}");
                 gate.transform.SetParent(fordGates.transform, false);
                 gate.transform.localPosition = fordGatePositions[f];
+                NavMeshModifierVolume fVol = gate.AddComponent<NavMeshModifierVolume>();
+                fVol.area = 1;
+                fVol.size = new Vector3(68f, 8f, 22f);
                 NavMeshObstacle obs = gate.AddComponent<NavMeshObstacle>();
                 obs.shape = NavMeshObstacleShape.Box;
-                obs.size = new Vector3(8f, 6f, 24f);
+                obs.size = new Vector3(64f, 6f, 20f);
                 obs.carving = true;
             }
             fordGates.SetActive(false);
             runtime.ShallowFordFloodGatesRoot = fordGates;
 
-            // Matte Rising Island Ocean Plane
-            GameObject oceanPlane = CreatePrim(PrimitiveType.Cube, "RisingIslandOcean", worldRoot.transform, new Vector3(0f, -0.6f, 0f), new Vector3(900f, 0.4f, 820f), oceanMat, false);
-            runtime.WaterPlane = oceanPlane.transform;
+            // Dynamic Water NavMeshModifierVolumes (OceanSubmersionVolume + RiverWaterVolume)
+            GameObject oceanVolGo = new GameObject("OceanSubmersionVolume");
+            oceanVolGo.transform.SetParent(worldRoot.transform, false);
+            NavMeshModifierVolume oceanVol = oceanVolGo.AddComponent<NavMeshModifierVolume>();
+            oceanVol.area = 1; // Not Walkable
+            oceanVol.center = new Vector3(0f, (0.12f - 12f) * 0.5f, 0f);
+            oceanVol.size = new Vector3(920f, 12.12f, 840f);
+            runtime.OceanSubmersionVolume = oceanVol;
+
+            GameObject riverVolGo = new GameObject("RiverWaterVolume");
+            riverVolGo.transform.SetParent(worldRoot.transform, false);
+            NavMeshModifierVolume riverVol = riverVolGo.AddComponent<NavMeshModifierVolume>();
+            riverVol.area = 1; // Not Walkable (carves deep river & central lake in Temperate!)
+            riverVol.center = new Vector3(0f, (IslandTerrainRuntime.RiverBlockerTopY - 6f) * 0.5f, 0f);
+            riverVol.size = new Vector3(124f, IslandTerrainRuntime.RiverBlockerTopY + 6f, 404f);
+            runtime.RiverWaterVolume = riverVol;
+
+            // 7. Bake PhysicsColliders NavMeshSurface & Run Multi-Season Connectivity Verification!
+            NavMeshSurface navSurface = worldRoot.AddComponent<NavMeshSurface>();
+            navSurface.collectObjects = CollectObjects.Children;
+            navSurface.useGeometry = NavMeshCollectGeometry.PhysicsColliders;
+            runtime.IslandNavSurface = navSurface;
+
+            VerifyMultiSeasonNavMesh(navSurface, riverVolGo, iceRoot, avRoot);
 
             // 8. NGO NetworkManager + TacticalVisualDirector + Northgard uGUI HUD
             GameObject netSys = new GameObject("RTSNetworkSystems");
@@ -888,7 +954,6 @@ namespace RTS.EditorTools
             mgr.ResourceNodePrefab = nodePrefab;
             mgr.SubEventPrefab = subPrefab;
 
-            // Position Main Camera for grand 520x460m island overview
             Camera mainCam = Camera.main;
             if (mainCam != null)
             {
@@ -904,16 +969,141 @@ namespace RTS.EditorTools
             }
         }
 
+        private static void BuildInvisibleCliffWallVolumes(Transform parent)
+        {
+            GameObject root = new GameObject("SculptedCliffNavBarriers");
+            root.transform.SetParent(parent, false);
+
+            float[] signsZ = { 1f, -1f };
+            float[] signsX = { -1f, 1f };
+
+            for (int szIdx = 0; szIdx < signsZ.Length; szIdx++)
+            {
+                float sz = signsZ[szIdx];
+                for (int sxIdx = 0; sxIdx < signsX.Length; sxIdx++)
+                {
+                    float sx = signsX[sxIdx];
+
+                    // Inner Mountain Ridge Wall (|X| in 20..88.5, |Z| = 113.5) -> blocks climbing cliff; leaves |X|=96 Pass open!
+                    AddUnwalkableBoxVolume(root.transform, $"RidgeWall_Inner_{szIdx}_{sxIdx}",
+                        new Vector3(sx * 54.25f, 9f, sz * 113.5f), new Vector3(68.5f, 24f, 10.5f));
+
+                    // Outer Mountain Ridge Wall (|X| in 103.5..159.5, |Z| = 113.5) -> leaves |X|=96 Pass open!
+                    AddUnwalkableBoxVolume(root.transform, $"RidgeWall_Outer_{szIdx}_{sxIdx}",
+                        new Vector3(sx * 131.5f, 9f, sz * 113.5f), new Vector3(56.0f, 24f, 10.5f));
+
+                    // Outer Coastal Plateau Cliffs (|X| = 158.5, leaving |Z| = 148 Coastal Evacuation Trail open!)
+                    AddUnwalkableBoxVolume(root.transform, $"CoastCliff_LowZ_{szIdx}_{sxIdx}",
+                        new Vector3(sx * 158.5f, 6f, sz * 127.0f), new Vector3(7.5f, 20f, 26.0f));
+                    AddUnwalkableBoxVolume(root.transform, $"CoastCliff_HighZ_{szIdx}_{sxIdx}",
+                        new Vector3(sx * 158.5f, 6f, sz * 173.5f), new Vector3(7.5f, 20f, 33.0f));
+                }
+            }
+        }
+
+        private static void AddUnwalkableBoxVolume(Transform parent, string name, Vector3 pos, Vector3 size)
+        {
+            GameObject go = new GameObject(name);
+            go.transform.SetParent(parent, false);
+            go.transform.localPosition = pos;
+            NavMeshModifierVolume vol = go.AddComponent<NavMeshModifierVolume>();
+            vol.area = 1; // Not Walkable
+            vol.center = Vector3.zero;
+            vol.size = size;
+        }
+
+        private static GameObject BuildAvalancheCanyonBlockers(Transform parent, Material iceMat, Material rockMat)
+        {
+            GameObject avRoot = new GameObject("AvalancheBlockersRoot");
+            avRoot.transform.SetParent(parent, false);
+
+            Vector3[] passCenters =
+            {
+                new Vector3(-96f, 5.6f, 105f), new Vector3(96f, 5.6f, 105f),
+                new Vector3(-96f, 5.6f, -105f), new Vector3(96f, 5.6f, -105f)
+            };
+
+            for (int p = 0; p < passCenters.Length; p++)
+            {
+                GameObject passSlide = new GameObject($"Avalanche_Canyon_{p}");
+                passSlide.transform.SetParent(avRoot.transform, false);
+                passSlide.transform.localPosition = passCenters[p];
+
+                // Sculpted wall-to-wall snow & boulder slide plugging the entire 12m Mountain Pass Canyon!
+                CreatePrim(PrimitiveType.Sphere, "SnowPackCenter", passSlide.transform, new Vector3(0f, 0.8f, 0f), new Vector3(11.5f, 6.2f, 10.5f), iceMat, true);
+                CreatePrim(PrimitiveType.Sphere, "SnowPackWest", passSlide.transform, new Vector3(-5.2f, 1.4f, 1.2f), new Vector3(8.5f, 6.8f, 9.0f), iceMat, true);
+                CreatePrim(PrimitiveType.Sphere, "SnowPackEast", passSlide.transform, new Vector3(5.2f, 1.4f, -1.0f), new Vector3(8.5f, 6.8f, 9.0f), iceMat, true);
+                var boulderL = CreatePrim(PrimitiveType.Cube, "SlideBoulderL", passSlide.transform, new Vector3(-3.2f, 2.2f, -2.0f), new Vector3(3.8f, 3.4f, 3.6f), rockMat, false);
+                boulderL.transform.localRotation = Quaternion.Euler(22f, 34f, -18f);
+                var boulderR = CreatePrim(PrimitiveType.Cube, "SlideBoulderR", passSlide.transform, new Vector3(3.4f, 1.9f, 2.1f), new Vector3(3.5f, 3.2f, 3.4f), rockMat, false);
+                boulderR.transform.localRotation = Quaternion.Euler(-16f, -28f, 24f);
+
+                NavMeshModifierVolume vol = passSlide.AddComponent<NavMeshModifierVolume>();
+                vol.area = 1; // Seals the canyon completely on UpdateNavMesh!
+                vol.center = new Vector3(0f, 1.0f, 0f);
+                vol.size = new Vector3(20f, 16f, 20f);
+
+                NavMeshObstacle obs = passSlide.AddComponent<NavMeshObstacle>();
+                obs.shape = NavMeshObstacleShape.Box;
+                obs.center = new Vector3(0f, 1.0f, 0f);
+                obs.size = new Vector3(17f, 10f, 14f);
+                obs.carving = true;
+
+                WorldBillboardLabel.Attach(passSlide.transform, new Vector3(0f, 6.2f, 0f),
+                    "ÇIĞ DÜŞTÜ! (Dağ Geçidi Kapalı)", new Color(0.75f, 0.92f, 1f), 0.20f);
+            }
+
+            return avRoot;
+        }
+
+        private static void BuildMountainPassLandmarks(Transform parent)
+        {
+            Vector3[] passPositions =
+            {
+                new Vector3(-96f, 9.8f, 105f), new Vector3(96f, 9.8f, 105f),
+                new Vector3(-96f, 9.8f, -105f), new Vector3(96f, 9.8f, -105f)
+            };
+            for (int i = 0; i < passPositions.Length; i++)
+            {
+                CreateMapLandmarkSign(parent, passPositions[i],
+                    "DAĞ GEÇİDİ (Dar Boğaz • Kışın Çığ Kapatır!)",
+                    new Color(0.95f, 0.86f, 0.66f), 0.20f);
+            }
+        }
+
+        private static void BuildShallowFordLandmarks(Transform parent, Material stoneMat)
+        {
+            float[] fordZs = { 88f, -88f };
+            for (int i = 0; i < fordZs.Length; i++)
+            {
+                float fz = fordZs[i];
+                GameObject fordRoot = new GameObject($"ShallowRiverFord_{i}");
+                fordRoot.transform.SetParent(parent, false);
+                fordRoot.transform.position = new Vector3(0f, IslandTerrainRuntime.ShallowFordY, fz);
+
+                // Flush decorative flat stepping stones embedded in the ford shoal (NO blocking graybox cubes!)
+                for (int s = -2; s <= 2; s++)
+                {
+                    var stone = CreatePrim(PrimitiveType.Cylinder, $"SteppingStone_{s}", fordRoot.transform,
+                        new Vector3(s * 6.5f, -0.06f, (s % 2 == 0) ? 1.4f : -1.4f),
+                        new Vector3(2.8f, 0.08f, 2.4f), stoneMat, false);
+                    MarkIgnoreFromNavMesh(stone);
+                }
+
+                CreateMapLandmarkSign(fordRoot.transform, new Vector3(0f, 4.4f, 0f),
+                    "SIĞ NEHİR GEÇİDİ\n(Ilımanda Açık • Kuraklıkta Pusu • SELDE BOĞAR!)",
+                    new Color(0.55f, 0.90f, 1.0f), 0.21f);
+            }
+        }
+
         private static void BuildNavSafeStoneBridge(Transform parent, string name, Vector3 pos, Vector3 deckScale, bool innerSideIsSouth, Material bridgeMat, Material stoneMat)
         {
             GameObject root = new GameObject(name);
             root.transform.SetParent(parent, false);
             root.transform.position = pos;
 
-            // Main Walkable Deck (Top surface = pos.y + 0.45f = 8.55f, flush with 8.40m Plateau within 0.15m step!)
             CreatePrim(PrimitiveType.Cube, "WalkableDeck", root.transform, Vector3.zero, deckScale, bridgeMat, true);
 
-            // Sloped stone end-ramps on West (-X) and East (+X) ends burying smoothly into the 8.40m High Plateaus!
             var westRamp = CreatePrim(PrimitiveType.Cube, "WestAbutmentRamp", root.transform, new Vector3(-deckScale.x * 0.5f - 4.5f, -0.18f, 0f), new Vector3(11f, 0.8f, deckScale.z), bridgeMat, true);
             westRamp.transform.localRotation = Quaternion.Euler(0f, 0f, 3.5f);
             var eastRamp = CreatePrim(PrimitiveType.Cube, "EastAbutmentRamp", root.transform, new Vector3(deckScale.x * 0.5f + 4.5f, -0.18f, 0f), new Vector3(11f, 0.8f, deckScale.z), bridgeMat, true);
@@ -922,11 +1112,9 @@ namespace RTS.EditorTools
             float outerZ = (innerSideIsSouth ? 1f : -1f) * (deckScale.z * 0.46f);
             float innerZ = -outerZ;
 
-            // Outer Parapet: continuous full length along the outer chasm edge
             var outerWall = CreatePrim(PrimitiveType.Cube, "ParapetOuter", root.transform, new Vector3(0f, 1.1f, outerZ), new Vector3(deckScale.x, 1.8f, 1.1f), stoneMat, true);
             MarkStaticUnwalkable(outerWall);
 
-            // Inner Parapet: SPLIT WITH A WIDE 16.5m CENTRAL GATEWAY (X = -8.25 .. +8.25) so units turn cleanly onto CrownCauseway!
             float gapHalfWidth = 8.25f;
             float sideLen = (deckScale.x * 0.5f) - gapHalfWidth;
             float sideCenterOffset = gapHalfWidth + sideLen * 0.5f;
@@ -936,8 +1124,10 @@ namespace RTS.EditorTools
             MarkStaticUnwalkable(innerWest);
             MarkStaticUnwalkable(innerEast);
 
-            CreatePrim(PrimitiveType.Cylinder, "WestArchPier", root.transform, new Vector3(-14f, -4.5f, 0f), new Vector3(4.2f, 4.5f, 4.2f), stoneMat, false);
-            CreatePrim(PrimitiveType.Cylinder, "EastArchPier", root.transform, new Vector3(14f, -4.5f, 0f), new Vector3(4.2f, 4.5f, 4.2f), stoneMat, false);
+            var pierW = CreatePrim(PrimitiveType.Cylinder, "WestArchPier", root.transform, new Vector3(-14f, -4.5f, 0f), new Vector3(4.2f, 4.5f, 4.2f), stoneMat, false);
+            var pierE = CreatePrim(PrimitiveType.Cylinder, "EastArchPier", root.transform, new Vector3(14f, -4.5f, 0f), new Vector3(4.2f, 4.5f, 4.2f), stoneMat, false);
+            MarkIgnoreFromNavMesh(pierW);
+            MarkIgnoreFromNavMesh(pierE);
         }
 
         private static void BuildExactSpanCauseway(Transform parent, string name, Vector3 startTop, Vector3 endTop, float width, float thickness, Material bridgeMat, Material stoneMat)
@@ -954,73 +1144,70 @@ namespace RTS.EditorTools
 
             CreatePrim(PrimitiveType.Cube, "WalkableDeck", root.transform, Vector3.zero, new Vector3(width, thickness, length), bridgeMat, true);
 
-            // Guardrails inset 10m at each end (length - 20m) so they never block the Bridge T-Junction or Citadel Plaza!
             float railLen = Mathf.Max(10f, length - 20f);
             var pW = CreatePrim(PrimitiveType.Cube, "ParapetWest", root.transform, new Vector3(-width * 0.46f, 1.0f, 0f), new Vector3(0.95f, 1.6f, railLen), stoneMat, true);
             var pE = CreatePrim(PrimitiveType.Cube, "ParapetEast", root.transform, new Vector3(width * 0.46f, 1.0f, 0f), new Vector3(0.95f, 1.6f, railLen), stoneMat, true);
             MarkStaticUnwalkable(pW);
             MarkStaticUnwalkable(pE);
 
-            CreatePrim(PrimitiveType.Cylinder, "MidSupportPier", root.transform, new Vector3(0f, -5.0f, 0f), new Vector3(3.8f, 5.0f, 3.8f), stoneMat, false);
+            var pier = CreatePrim(PrimitiveType.Cylinder, "MidSupportPier", root.transform, new Vector3(0f, -5.0f, 0f), new Vector3(3.8f, 5.0f, 3.8f), stoneMat, false);
+            MarkIgnoreFromNavMesh(pier);
         }
 
-        private static void VerifyNavMeshConnectivity(Terrain ter)
+        private static float MeasurePathLength(Vector3 from, Vector3 to, out NavMeshPathStatus status)
         {
-            Vector3[,] testPairs =
-            {
-                { new Vector3(-96f, 8.4f, 158f), new Vector3(96f, 8.4f, 158f) },  // HighPlateau_NW <-> NorthBridge <-> HighPlateau_NE
-                { new Vector3(0f, 8.6f, 158f), new Vector3(0f, 11.2f, 0f) },       // NorthBridge <-> CentralCrown
-                { new Vector3(0f, 8.6f, -158f), new Vector3(0f, 11.2f, 0f) },      // SouthBridge <-> CentralCrown
-                { new Vector3(-96f, 8.4f, -158f), new Vector3(96f, 8.4f, -158f) }, // HighPlateau_SW <-> SouthBridge <-> HighPlateau_SE
-                { new Vector3(-98f, 3.2f, 88f), new Vector3(98f, 3.2f, 88f) },     // Valley_NW <-> NorthShallowFord <-> Valley_NE
-                { new Vector3(-192f, 1.0f, 138f), new Vector3(-96f, 8.4f, 152f) }  // OuterShore_NW <-> HighPlateau_NW
-            };
+            status = NavMeshPathStatus.PathInvalid;
+            int walkableMask = 1 << 0;
+            if (!NavMesh.SamplePosition(from, out NavMeshHit hitA, 14f, walkableMask) ||
+                !NavMesh.SamplePosition(to, out NavMeshHit hitB, 14f, walkableMask))
+                return -1f;
 
-            string[] names =
-            {
-                "North Bridge (West <-> East Plateau)",
-                "North Causeway (North Bridge <-> Central Crown)",
-                "South Causeway (South Bridge <-> Central Crown)",
-                "South Bridge (West <-> East Plateau)",
-                "North Shallow River Ford (West <-> East Valley)",
-                "Shore Evacuation Ramp (OuterShore_NW <-> HighPlateau_NW)"
-            };
-
-            int passed = 0;
             NavMeshPath path = new NavMeshPath();
-            for (int i = 0; i < names.Length; i++)
-            {
-                bool okA = NavMesh.SamplePosition(testPairs[i, 0], out NavMeshHit hitA, 15f, NavMesh.AllAreas);
-                bool okB = NavMesh.SamplePosition(testPairs[i, 1], out NavMeshHit hitB, 15f, NavMesh.AllAreas);
-                bool connected = okA && okB && NavMesh.CalculatePath(hitA.position, hitB.position, NavMesh.AllAreas, path) && path.status == NavMeshPathStatus.PathComplete;
-                if (connected) passed++;
-                else Debug.LogWarning($"[NavMesh Check] Route incomplete: {names[i]} (status={(okA && okB ? path.status.ToString() : "NoSample")})");
-            }
-            Debug.Log($"[NavMesh Connectivity Check] {passed}/{names.Length} key island routes verified PathComplete!");
+            if (!NavMesh.CalculatePath(hitA.position, hitB.position, walkableMask, path))
+                return -1f;
+
+            status = path.status;
+            if (status != NavMeshPathStatus.PathComplete || path.corners.Length < 2)
+                return -1f;
+
+            float total = 0f;
+            for (int i = 1; i < path.corners.Length; i++)
+                total += Vector3.Distance(path.corners[i - 1], path.corners[i]);
+            return total;
         }
 
-        private static void BuildShallowFordLandmarks(Transform parent, Material rockMat)
+        private static void VerifyMultiSeasonNavMesh(NavMeshSurface navSurface, GameObject riverVolGo, GameObject iceRoot, GameObject avRoot)
         {
-            float[] fordZs = { 88f, -88f };
-            for (int i = 0; i < fordZs.Length; i++)
-            {
-                float fz = fordZs[i];
-                GameObject fordRoot = new GameObject($"ShallowRiverFord_{i}");
-                fordRoot.transform.SetParent(parent, false);
-                fordRoot.transform.position = new Vector3(0f, IslandTerrainRuntime.ShallowFordY, fz);
+            // 1. Test DROUGHT (RiverWaterVolume OFF -> Dry Riverbed Shortcut Open!)
+            riverVolGo.SetActive(false);
+            iceRoot.SetActive(false);
+            avRoot.SetActive(false);
+            navSurface.BuildNavMesh();
+            float droughtRiverCrossLen = MeasurePathLength(new Vector3(-36f, 3.2f, 44f), new Vector3(36f, 3.2f, 44f), out _);
 
-                // Grounded riverbank boulders framing the shallow ford mouth (buried cleanly in riverbed!)
-                var b1 = CreatePrim(PrimitiveType.Cube, "CliffBlocker_FordN", fordRoot.transform, new Vector3(0f, 0.4f, 14.5f), new Vector3(12f, 3.2f, 5f), rockMat, true);
-                var b2 = CreatePrim(PrimitiveType.Cube, "CliffBlocker_FordS", fordRoot.transform, new Vector3(0f, 0.4f, -14.5f), new Vector3(12f, 3.2f, 5f), rockMat, true);
-                b1.transform.localRotation = Quaternion.Euler(4f, 18f, -3f);
-                b2.transform.localRotation = Quaternion.Euler(-4f, -22f, 3f);
-                MarkStaticUnwalkable(b1);
-                MarkStaticUnwalkable(b2);
+            // 2. Test WINTER (Ice Sheet ON + Avalanche Blockers ON -> Ice Lake Open, Mountain Passes Sealed!)
+            riverVolGo.SetActive(true);
+            iceRoot.SetActive(true);
+            avRoot.SetActive(true);
+            navSurface.BuildNavMesh();
+            float winterIceLakeLen = MeasurePathLength(new Vector3(-56f, 3.2f, 44f), new Vector3(56f, 3.2f, -44f), out _);
+            float winterPassDetourLen = MeasurePathLength(new Vector3(-96f, 3.2f, 88f), new Vector3(-96f, 8.4f, 128f), out NavMeshPathStatus winterPassStatus);
 
-                CreateMapLandmarkSign(fordRoot.transform, new Vector3(0f, 4.8f, 0f),
-                    "SHALLOW RIVER FORD\n(Open in Temperate • Ambush in Drought • DROWNS IN FLOOD!)",
-                    new Color(0.55f, 0.90f, 1.0f), 0.22f);
-            }
+            // 3. Final Baseline Bake: TEMPERATE / SCOUT SETUP (RiverWaterVolume ON, Ice OFF, Avalanche OFF!)
+            riverVolGo.SetActive(true);
+            iceRoot.SetActive(false);
+            avRoot.SetActive(false);
+            navSurface.BuildNavMesh();
+
+            float temperateRiverDetourLen = MeasurePathLength(new Vector3(-36f, 3.2f, 44f), new Vector3(36f, 3.2f, 44f), out _);
+            float temperatePassLen = MeasurePathLength(new Vector3(-96f, 3.2f, 88f), new Vector3(-96f, 8.4f, 128f), out _);
+            float cliffBlockedDetourLen = MeasurePathLength(new Vector3(-58f, 3.2f, 96f), new Vector3(-58f, 8.4f, 130f), out _);
+
+            Debug.Log(
+                $"[RTS V4 Multi-Season NavMesh Verification]\n" +
+                $"  • Temperate River Block (Z=44): Detours via Ford = {temperateRiverDetourLen:F1}m vs Drought Dry Shortcut = {droughtRiverCrossLen:F1}m\n" +
+                $"  • Mountain Pass Canyon (X=-96): Open in Temperate = {temperatePassLen:F1}m | Sealed in Winter (detour={winterPassDetourLen:F1}m, status={winterPassStatus}) | Cliff Wall Detour = {cliffBlockedDetourLen:F1}m\n" +
+                $"  • Winter Frozen Lake Ice Highway: Diagonal Cross = {winterIceLakeLen:F1}m");
         }
 
         private static void CreateMapLandmarkSign(Transform parent, Vector3 localPos, string text, Color color, float charSize)
@@ -1035,17 +1222,25 @@ namespace RTS.EditorTools
             if (mod == null)
                 mod = go.AddComponent<NavMeshModifier>();
             mod.overrideArea = true;
-            mod.area = 1; // 1 = Not Walkable during static NavMeshSurface bake!
+            mod.area = 1; // Not Walkable
         }
 
-        private static void AddCarvingObstacle(GameObject go)
+        private static void MarkWalkableSurface(GameObject go)
         {
-            NavMeshObstacle obs = go.GetComponent<NavMeshObstacle>();
-            if (obs == null)
-                obs = go.AddComponent<NavMeshObstacle>();
-            obs.shape = NavMeshObstacleShape.Box;
-            obs.size = Vector3.one;
-            obs.carving = true;
+            NavMeshModifier mod = go.GetComponent<NavMeshModifier>();
+            if (mod == null)
+                mod = go.AddComponent<NavMeshModifier>();
+            mod.ignoreFromBuild = false;
+            mod.overrideArea = true;
+            mod.area = 0; // Walkable
+        }
+
+        private static void MarkIgnoreFromNavMesh(GameObject go)
+        {
+            NavMeshModifier mod = go.GetComponent<NavMeshModifier>();
+            if (mod == null)
+                mod = go.AddComponent<NavMeshModifier>();
+            mod.ignoreFromBuild = true;
         }
 
         private static GameObject BuildStylizedTree(Transform parent, Vector3 worldOrLocalPos, float scale, Material trunkMat, Material foliageMat)
