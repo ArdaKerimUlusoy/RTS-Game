@@ -40,14 +40,14 @@ namespace RTS.Gameplay
             {
                 NetworkUnit u = NetworkUnit.AllUnits[i];
                 if (u == null || !u.IsSpawned || u.IsFloodMired.Value) continue;
-                if (u.OwnerTeamId.Value == teamId) continue;
+                if (!TeamRelations.AreEnemies(teamId, u.OwnerTeamId.Value)) continue;
                 if ((u.transform.position - transform.position).sqrMagnitude <= rSq)
                     return true;
             }
             for (int i = 0; i < NetworkBuilding.AllBuildings.Count; i++)
             {
                 NetworkBuilding b = NetworkBuilding.AllBuildings[i];
-                if (b == null || !b.IsSpawned || b.OwnerTeamId.Value == teamId) continue;
+                if (b == null || !b.IsSpawned || !TeamRelations.AreEnemies(teamId, b.OwnerTeamId.Value)) continue;
                 if (b.BType == BuildingType.TownHall && b.CurrentTHState == TownHallState.Deployed &&
                     (b.transform.position - transform.position).sqrMagnitude <= 24f * 24f)
                     return true;
@@ -164,17 +164,25 @@ namespace RTS.Gameplay
                     teamCapturePower[pid] += 20f;
             }
 
+            // Alliance-aware: allies standing together don't contest each other.
+            // The strongest team of the only alliance present captures; an ally's zone is never "stolen".
+            int sideMask = 0;
+            float bestPower = 0f;
+            float sidePower = 0f;
             for (int p = 0; p < 4; p++)
             {
                 if (teamCapturePower[p] > 0.01f)
                 {
                     teamsPresent++;
-                    soleTeam = p;
+                    sideMask |= 1 << TeamRelations.Side(p);
+                    sidePower += teamCapturePower[p];
+                    if (teamCapturePower[p] > bestPower) { bestPower = teamCapturePower[p]; soleTeam = p; }
                 }
             }
-
-            if (teamsPresent != 1 || soleTeam < 0 || soleTeam == OwnerPlayerId.Value)
+            bool oneSide = sideMask != 0 && (sideMask & (sideMask - 1)) == 0;
+            if (!oneSide || soleTeam < 0 || TeamRelations.AreAllies(soleTeam, OwnerPlayerId.Value))
                 return;
+            teamCapturePower[soleTeam] = sidePower; // allies help each other capture
 
             if (CapturingPlayerId.Value != soleTeam)
             {

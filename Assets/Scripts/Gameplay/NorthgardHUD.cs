@@ -1,5 +1,5 @@
+using System.Collections.Generic;
 using Unity.Netcode;
-using Unity.Netcode.Transports.UTP;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
@@ -10,79 +10,113 @@ using RTS.Simulation;
 namespace RTS.Gameplay
 {
     /// <summary>
-    /// Resolution-independent 1920x1080 uGUI HUD & Player Command Deck:
-    /// - Northgard-style Top-Center Season Capsule + 45s Crisis Warning + Sub-Event Jump Pill
-    /// - Left Broadcast Cards for all 4 Teams (non-raycast backgrounds so drag-box selection never snags!)
-    /// - Upgraded Human Command Deck:
-    ///   * Live Player Resource & Supply Strip (Erzak, Odun, Altin/Komur, Nufus, Bakim)
-    ///   * Clickable Control Group Quick Pills ([1]..[6] + Shift+1..9 hint)
-    ///   * Two-Line Action Cards showing exact costs with missing resources highlighted in RED
-    ///   * Rich Hover Tooltip Card explaining what every Unit, Building, and Upgrade does + exact missing requirements
-    ///   * High-Visibility Action Toast Banner ("What I Lack" instant feedback!)
+    /// In-game HUD, laid out like Age of Empires IV (1920x1080 reference, scales to any resolution):
+    /// - TOP BAR: resources with net income per minute (hover = full breakdown), a hanging centre tab with the
+    ///   match clock, current season, its progress and the crisis warning; season / event announcements drop down
+    ///   from that tab as a ribbon; the bonus sub-event hangs next to it with a "Git" button; speed + MENÜ on the right.
+    /// - PLAYER LIST (top-right): compact rows per active slot (army, zones, leader crown); click = focus camera.
+    /// - BOTTOM-LEFT: round BİRLİK [U] and İNŞA [H] medallions (+ Geliştir / Göç / Sök) that open an AoE IV
+    ///   command card with icon slots, live costs (missing resources in red), production progress and rich tooltips.
+    /// - BOTTOM-RIGHT: selection / placement / control-group bar.
+    /// - First-unit tutorial for human players, ESC pause menu (with How to Play, speed, dev tools, quit).
+    /// Public API kept: Instance, ShowPlayerToast, ShowMonteCarlo; new: ShowEvent, IsPauseMenuOpen.
     /// </summary>
     public class NorthgardHUD : MonoBehaviour
     {
         public static NorthgardHUD Instance { get; private set; }
 
-        private Font _font;
+        /// <summary>True while the ESC menu is open (player input is blocked).</summary>
+        public static bool IsPauseMenuOpen { get; private set; }
+
         private Canvas _canvas;
-
-        // Lobby UI
-        private GameObject _lobbyRoot;
-        private InputField _ipInput;
-        private InputField _portInput;
-        private InputField _seedInput;
-
-        // Top-Center Northgard Timeline Capsule
+        private Canvas _overlayCanvas;
         private GameObject _inGameRoot;
-        private Image _seasonHeaderBg;
-        private Text _seasonTitleText;
-        private RectTransform _seasonProgressFill;
-        private Image _warningBannerBg;
-        private Text _warningBannerText;
+
+        // ---------------------------------------------------------------- top bar
+        private class ResChip
+        {
+            public Text Amount;
+            public Text Rate;
+        }
+        private readonly ResChip[] _resChips = new ResChip[4];
+        private Text _topClockText, _topPhaseText, _topNextText, _topFollowText;
+        private RectTransform _phaseFill;
+        private Image _phaseFillImg;
+        private GameObject _followPrev, _followNext;
+        private GameObject _resTooltip;
+        private Text _resTooltipText;
+        private int _hoverRes = -1;
+        private int _followTeam = -1;
+        private float _topRefresh;
+        private readonly Image[] _speedBtnImgs = new Image[3];
+
+        // sub-event pill (hangs under the bar, right of the centre tab)
         private GameObject _subEventPill;
         private Text _subEventText;
 
-        // Left 4-Team Broadcast Cards
-        private class TeamCardUI
+        // event ribbon (drops down from the centre tab)
+        private GameObject _eventRoot;
+        private CanvasGroup _eventGroup;
+        private Image _eventRibbon;
+        private Text _eventTitle, _eventBody;
+        private float _eventTimer;
+        private const float EventDuration = 7.5f;
+
+        // ---------------------------------------------------------------- player list
+        private GameObject _scoreRoot;
+        private RectTransform _scoreRect;
+        private class ScoreRow
         {
-            public Image Bg;
-            public Text HeaderText;
-            public Text StatsText;
-            public Text ArmyText;
-            public Text IntentText;
+            public GameObject Root;
+            public Image Stripe;
+            public Text Name;
+            public Text Stats;
+            public Text Intent;
         }
-        private readonly TeamCardUI[] _teamCards = new TeamCardUI[4];
+        private readonly ScoreRow[] _scoreRows = new ScoreRow[4];
+        private float _scoreRefresh;
 
-        // Top-Right Controls
-        private Text _vectorsBtnText;
+        // ---------------------------------------------------------------- command cluster
+        private GameObject _cmdRoot;
+        private Button _unitBtn, _buildBtn, _upgBtn, _migrateBtn, _salvageBtn;
+        private Image _unitBtnImg, _buildBtnImg, _upgBtnImg;
+        private enum CmdPage { None, Units, Build, Upgrades }
+        private CmdPage _page = CmdPage.None;
+        private readonly GameObject[] _pages = new GameObject[4];
 
-        // Bottom Human Command Deck
-        private GameObject _humanDeckRoot;
-        private Text _playerEconomyStripText;
-        private Text _modeStatusText;
-
-        private class DeckCardUI
+        private class CmdSlot
         {
-            public Image Bg;
-            public Text TitleText;
-            public Text CostText;
+            public int Action;
+            public GameObject Root;
+            public Image Frame;
+            public Image Icon;
+            public Text Cost;
+            public Text Badge;
         }
-        private readonly DeckCardUI[] _deckCards = new DeckCardUI[13];
+        private readonly List<CmdSlot> _slots = new List<CmdSlot>();
+        private readonly Dictionary<int, CmdSlot> _slotByAction = new Dictionary<int, CmdSlot>();
 
-        // Control Group Quick Pills (1..6 displayed on bar; 1..9 supported via keyboard)
+        private class ProdRow
+        {
+            public GameObject Root;
+            public Text Label;
+            public RectTransform Fill;
+        }
+        private readonly ProdRow[] _prodRows = new ProdRow[2];
+        private Text _prodEmpty;
+
+        // tooltip
+        private GameObject _tooltipPanel;
+        private Text _tooltipTitleText, _tooltipCostText, _tooltipDescText, _tooltipReqText;
+        private int _hoveredActionIdx = -1;
+
+        // selection bar (bottom-right)
+        private GameObject _selBar;
+        private Text _selText;
         private readonly Image[] _groupPillBgs = new Image[6];
         private readonly Text[] _groupPillTexts = new Text[6];
 
-        // Hover Tooltip Card
-        private GameObject _tooltipPanel;
-        private Text _tooltipTitleText;
-        private Text _tooltipCostText;
-        private Text _tooltipDescText;
-        private Text _tooltipReqText;
-        private int _hoveredActionIdx = -1;
-
-        // Player Feedback Toast ("What I Lack" / Control Group / Placement Alerts)
+        // toast
         private GameObject _toastBanner;
         private Image _toastBg;
         private Text _toastText;
@@ -90,14 +124,53 @@ namespace RTS.Gameplay
         private float _toastTimer;
         private const float ToastDuration = 3.8f;
 
-        // Victory & Monte Carlo Modals
+        // victory + monte carlo
         private GameObject _victoryBanner;
         private Text _victoryText;
         private GameObject _mcModal;
         private Text _mcReportText;
 
-        // Drag Selection Box on Canvas (rendered on top with crisp outline!)
+        // pause menu
+        private GameObject _pauseRoot;
+        private Text _pauseTitle, _pauseHint, _pauseVectorsLabel;
+        private GameObject _helpPage;
+        private Button _pauseMenuBtn, _pauseQuitBtn;
+        private int _confirmAction; // 0 none, 1 = main menu armed, 2 = quit armed
+        private float _confirmTimer;
+        private float _speedBeforePause = 1f;
+        private bool _pausedTime;
+
+        // tutorial
+        private GameObject _tutRoot;
+        private Text _tutText;
+        private RectTransform _tutArrow;
+        private RectTransform _tutGlow;
+        private int _tutStep = -1;          // -1 = not started, 99 = finished
+        private int _tutMinUnits = int.MaxValue;
+        private float _tutDoneTimer;
+
+        // selection drag box
         private RectTransform _selectionBoxRect;
+
+        private bool _wasMatchReady;
+
+        private static readonly string[] ActionIcons =
+        {
+            "unit_vanguard", "unit_ranger", "unit_raider",
+            "bld_yurt", "bld_outpost", "bld_warcamp", "bld_hearth", "bld_tower",
+            "act_migrate", "act_salvage", "upg_shield", "upg_volley", "upg_torch"
+        };
+        private static readonly string[] ActionNames =
+        {
+            "Kalkanlı", "Okçu", "Akıncı",
+            "Çadır", "Kaynak Kampı", "Savaş Kampı", "Ocak", "Gözcü Kulesi",
+            "Göç Et", "Kamp Sök", "Kalkan Duvarı+", "Tepe Oku+", "Meşale+"
+        };
+        private static readonly string[] ActionKeys = { "Z", "X", "C", "Q", "E", "T", "G", "Y", "R", "V", "", "", "" };
+
+        // =====================================================================
+        // LIFECYCLE
+        // =====================================================================
 
         private void Awake()
         {
@@ -106,31 +179,62 @@ namespace RTS.Gameplay
 
         private void OnDestroy()
         {
-            if (Instance == this)
-                Instance = null;
+            if (Instance == this) Instance = null;
+            IsPauseMenuOpen = false;
+            RTSPlayerController.InputBlocked = false;
         }
 
         private void Start()
         {
             BuildCanvasHierarchy();
+            if (GetComponent<MainMenuUI>() == null) gameObject.AddComponent<MainMenuUI>();
+        }
+
+        public void ShowMonteCarlo()
+        {
+            int seed = RTSMatchManager.Instance != null ? RTSMatchManager.Instance.MatchSeed : 2026;
+            var sum = MonteCarloRunner.RunBatch(400, seed);
+            _mcReportText.text = sum.FormatReport();
+            _mcModal.SetActive(true);
+            _mcModal.transform.SetAsLastSibling();
         }
 
         public void ShowPlayerToast(string message, bool isError)
         {
             if (_toastBanner == null || string.IsNullOrEmpty(message)) return;
-            _toastText.text = isError ? $"⚠  {message}" : $"✓  {message}";
-            _toastBg.color = isError
-                ? new Color(0.56f, 0.14f, 0.12f, 0.96f)
-                : new Color(0.14f, 0.42f, 0.26f, 0.96f);
+            _toastText.text = isError ? $"<color=#FF9A7A>!</color>  {message}" : $"<color=#9BE38A>✓</color>  {message}";
+            _toastBg.color = isError ? new Color(1f, 0.62f, 0.58f, 1f) : new Color(0.7f, 1f, 0.78f, 1f);
             _toastTimer = ToastDuration;
             _toastGroup.alpha = 1f;
             _toastBanner.SetActive(true);
         }
 
+        /// <summary>Season / elimination announcement: drops down from the top bar's centre tab.</summary>
+        public void ShowEvent(string title, string body, Color color)
+        {
+            if (_eventRoot == null) return;
+            _eventTitle.text = title;
+            _eventTitle.font = UISkin.PickFont(StripTags(title), true);
+            _eventBody.text = body;
+            Color rc = Color.Lerp(color, Color.white, 0.15f);
+            rc.a = 1f;
+            _eventRibbon.color = rc;
+            _eventTimer = EventDuration;
+            _eventRoot.SetActive(true);
+        }
+
+        private static string StripTags(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return s;
+            return System.Text.RegularExpressions.Regex.Replace(s, "<[^>]*>", "");
+        }
+
+        // =====================================================================
+        // BUILD
+        // =====================================================================
+
         private void BuildCanvasHierarchy()
         {
-            _font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
-
             if (FindFirstObjectByType<EventSystem>() == null)
             {
                 GameObject es = new GameObject("EventSystem");
@@ -138,28 +242,32 @@ namespace RTS.Gameplay
                 es.AddComponent<InputSystemUIInputModule>();
             }
 
-            GameObject canvasGo = new GameObject("RTS_NorthgardCanvas");
-            canvasGo.transform.SetParent(transform, false);
-            _canvas = canvasGo.AddComponent<Canvas>();
-            _canvas.renderMode = RenderMode.ScreenSpaceOverlay;
-            _canvas.sortingOrder = 20;
+            _canvas = MakeCanvas("RTS_HUDCanvas", 20);
+            _overlayCanvas = MakeCanvas("RTS_HUDOverlay", 45); // above the main-menu canvas (40)
 
-            CanvasScaler scaler = canvasGo.AddComponent<CanvasScaler>();
-            scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
-            scaler.referenceResolution = new Vector2(1920f, 1080f);
-            scaler.matchWidthOrHeight = 0.5f;
+            _inGameRoot = UISkin.Node("InGameHUD", _canvas.transform);
+            Stretch(_inGameRoot);
+            _inGameRoot.SetActive(false);
 
-            canvasGo.AddComponent<GraphicRaycaster>();
+            BuildPlayerList();
+            BuildCommandCluster();
+            BuildSelectionBar();
+            BuildToast();
+            BuildTutorial();
+            BuildTopBar();       // after the panels so its tooltips draw on top
+            BuildVictory();
 
-            BuildLobbyModal(canvasGo.transform);
-            BuildInGameHUD(canvasGo.transform);
-            BuildMonteCarloModal(canvasGo.transform);
+            BuildPauseMenu(_overlayCanvas.transform);
+            BuildMonteCarloModal(_overlayCanvas.transform);
 
-            // Selection Box overlay created LAST so it renders cleanly on top with crisp 2px border!
-            GameObject selGo = CreatePanel("DragSelectionBox", canvasGo.transform, new Color(0.24f, 0.78f, 1f, 0.20f), blockRaycasts: false);
+            // Drag selection box (last = on top)
+            GameObject selGo = UISkin.Node("DragSelectionBox", _canvas.transform);
+            Image si = selGo.AddComponent<Image>();
+            si.color = new Color(0.95f, 0.85f, 0.55f, 0.14f);
+            si.raycastTarget = false;
             Outline selOutline = selGo.AddComponent<Outline>();
-            selOutline.effectColor = new Color(0.42f, 0.90f, 1f, 0.92f);
-            selOutline.effectDistance = new Vector2(2f, -2f);
+            selOutline.effectColor = new Color(1f, 0.88f, 0.55f, 0.95f);
+            selOutline.effectDistance = new Vector2(1.5f, -1.5f);
             _selectionBoxRect = selGo.GetComponent<RectTransform>();
             _selectionBoxRect.anchorMin = Vector2.zero;
             _selectionBoxRect.anchorMax = Vector2.zero;
@@ -167,337 +275,596 @@ namespace RTS.Gameplay
             selGo.SetActive(false);
         }
 
-        private void BuildLobbyModal(Transform parent)
+        private Canvas MakeCanvas(string name, int order)
         {
-            _lobbyRoot = CreatePanel("LobbyCard", parent, new Color(0.07f, 0.09f, 0.13f, 0.95f), blockRaycasts: true);
-            SetRect(_lobbyRoot, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(640f, 470f));
-
-            CreateLabel(_lobbyRoot.transform, "İKLİMİN ŞEKİLLENDİRDİĞİ DÜNYA", 24, FontStyle.Bold, TextAnchor.MiddleCenter,
-                new Vector2(0f, 185f), new Vector2(580f, 38f), new Color(0.96f, 0.90f, 0.72f));
-            CreateLabel(_lobbyRoot.transform, "Nomadic Island Dynamic RTS  •  NGO Netcode  •  4 AI Archetypes", 15, FontStyle.Normal, TextAnchor.MiddleCenter,
-                new Vector2(0f, 150f), new Vector2(580f, 26f), new Color(0.70f, 0.78f, 0.86f));
-
-            CreateLabel(_lobbyRoot.transform, "Map Seed:", 14, FontStyle.Bold, TextAnchor.MiddleRight, new Vector2(-215f, 98f), new Vector2(100f, 32f), Color.white);
-            _seedInput = CreateInput(_lobbyRoot.transform, "2026", new Vector2(-105f, 98f), new Vector2(100f, 32f));
-
-            CreateLabel(_lobbyRoot.transform, "IP / Port:", 14, FontStyle.Bold, TextAnchor.MiddleRight, new Vector2(5f, 98f), new Vector2(85f, 32f), Color.white);
-            _ipInput = CreateInput(_lobbyRoot.transform, "127.0.0.1", new Vector2(118f, 98f), new Vector2(125f, 32f));
-            _portInput = CreateInput(_lobbyRoot.transform, "7777", new Vector2(228f, 98f), new Vector2(75f, 32f));
-
-            CreateButton(_lobbyRoot.transform, "▶  WATCH 4 AI ARCHETYPES COMPETE LIVE", new Vector2(0f, 28f), new Vector2(540f, 54f),
-                new Color(0.18f, 0.52f, 0.34f, 1f), 17, () =>
-                {
-                    ApplyLobbySettings();
-                    if (RTSMatchManager.Instance != null) RTSMatchManager.Instance.SpectateAllAI = true;
-                    NetworkManager.Singleton.StartHost();
-                });
-
-            CreateButton(_lobbyRoot.transform, "PLAY AS HOST (You vs 3 AI Archetypes + Open to Clients)", new Vector2(0f, -38f), new Vector2(540f, 46f),
-                new Color(0.18f, 0.38f, 0.62f, 1f), 15, () =>
-                {
-                    ApplyLobbySettings();
-                    if (RTSMatchManager.Instance != null) RTSMatchManager.Instance.SpectateAllAI = false;
-                    NetworkManager.Singleton.StartHost();
-                });
-
-            CreateButton(_lobbyRoot.transform, "JOIN MULTIPLAYER MATCH AS CLIENT", new Vector2(0f, -94f), new Vector2(540f, 42f),
-                new Color(0.22f, 0.26f, 0.34f, 1f), 14, () =>
-                {
-                    ApplyLobbySettings();
-                    NetworkManager.Singleton.StartClient();
-                });
-
-            CreateButton(_lobbyRoot.transform, "RUN 400-MATCH MONTE CARLO BALANCE BENCHMARK", new Vector2(0f, -155f), new Vector2(540f, 40f),
-                new Color(0.42f, 0.30f, 0.16f, 1f), 14, () =>
-                {
-                    int seed = int.TryParse(_seedInput.text, out int s) ? s : 2026;
-                    var sum = MonteCarloRunner.RunBatch(400, seed);
-                    _mcReportText.text = sum.FormatReport();
-                    _mcModal.SetActive(true);
-                });
+            GameObject canvasGo = new GameObject(name);
+            canvasGo.transform.SetParent(transform, false);
+            Canvas c = canvasGo.AddComponent<Canvas>();
+            c.renderMode = RenderMode.ScreenSpaceOverlay;
+            c.sortingOrder = order;
+            CanvasScaler scaler = canvasGo.AddComponent<CanvasScaler>();
+            scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+            scaler.referenceResolution = new Vector2(1920f, 1080f);
+            scaler.matchWidthOrHeight = 0.5f;
+            canvasGo.AddComponent<GraphicRaycaster>();
+            return c;
         }
 
-        private void BuildInGameHUD(Transform parent)
+        private static void Stretch(GameObject go)
         {
-            _inGameRoot = new GameObject("InGameHUD");
-            RectTransform rt = _inGameRoot.AddComponent<RectTransform>();
-            rt.SetParent(parent, false);
+            RectTransform rt = go.GetComponent<RectTransform>();
             rt.anchorMin = Vector2.zero;
             rt.anchorMax = Vector2.one;
             rt.offsetMin = Vector2.zero;
             rt.offsetMax = Vector2.zero;
-            _inGameRoot.SetActive(false);
+        }
 
-            // --- 1. TOP-CENTER NORTHGARD SEASON & TIMELINE CAPSULE ---
-            GameObject topCapsule = CreatePanel("NorthgardTimelineCapsule", _inGameRoot.transform, new Color(0.06f, 0.08f, 0.11f, 0.92f), blockRaycasts: false);
-            SetRect(topCapsule, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -12f), new Vector2(620f, 92f));
+        private static Image Panel(string name, Transform parent, string sprite, Vector2 anchor, Vector2 pivot, Vector2 pos, Vector2 size,
+                                   bool raycast = false)
+        {
+            Image p = UISkin.Panel(name, parent, sprite, Color.white, raycast);
+            UISkin.Rect(p.gameObject, anchor, anchor, pivot, pos, size);
+            return p;
+        }
 
-            GameObject seasonPill = CreatePanel("SeasonHeaderPill", topCapsule.transform, new Color(0.22f, 0.48f, 0.30f, 1f), blockRaycasts: false);
-            SetRect(seasonPill, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -8f), new Vector2(596f, 34f));
-            _seasonHeaderBg = seasonPill.GetComponent<Image>();
-            _seasonTitleText = CreateLabel(seasonPill.transform, "ILIMAN / TEMPERATE", 16, FontStyle.Bold, TextAnchor.MiddleCenter, Vector2.zero, new Vector2(580f, 32f), Color.white);
+        private static Text Txt(Transform parent, string content, int size, Color color, TextAnchor align, Vector2 anchor, Vector2 pivot,
+                                Vector2 pos, Vector2 dims, bool title = false, bool outline = true)
+        {
+            Text t = UISkin.LabelAt(parent, content, size, FontStyle.Normal, align, color, anchor, pivot, pos, dims, outline);
+            if (title) UISkin.AsTitle(t);
+            return t;
+        }
 
-            GameObject track = CreatePanel("ProgressTrack", topCapsule.transform, new Color(0.16f, 0.19f, 0.24f, 1f), blockRaycasts: false);
-            SetRect(track, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -46f), new Vector2(596f, 10f));
+        private static Image Flat(string name, Transform parent, Color c, Vector2 anchor, Vector2 pivot, Vector2 pos, Vector2 size)
+        {
+            GameObject go = UISkin.Node(name, parent);
+            UISkin.Rect(go, anchor, anchor, pivot, pos, size);
+            Image img = go.AddComponent<Image>();
+            img.color = c;
+            img.raycastTarget = false;
+            return img;
+        }
 
-            GameObject fill = CreatePanel("ProgressFill", track.transform, new Color(0.96f, 0.80f, 0.26f, 1f), blockRaycasts: false);
-            _seasonProgressFill = fill.GetComponent<RectTransform>();
-            _seasonProgressFill.anchorMin = new Vector2(0f, 0f);
-            _seasonProgressFill.anchorMax = new Vector2(0f, 1f);
-            _seasonProgressFill.pivot = new Vector2(0f, 0.5f);
-            _seasonProgressFill.anchoredPosition = Vector2.zero;
-            _seasonProgressFill.sizeDelta = new Vector2(200f, 0f);
+        // ---------------------------------------------------------------- TOP BAR
+        private void BuildTopBar()
+        {
+            Image bar = UISkin.Panel("AoE_TopBar", _inGameRoot.transform, "bar_top", Color.white, raycast: true);
+            UISkin.Rect(bar.gameObject, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), Vector2.zero, new Vector2(0f, 52f));
+            RectTransform brt = bar.rectTransform;
+            brt.anchorMin = new Vector2(0f, 1f);
+            brt.anchorMax = new Vector2(1f, 1f);
+            Transform b = bar.transform;
 
-            GameObject warnPill = CreatePanel("WarningStrip", topCapsule.transform, new Color(0.14f, 0.17f, 0.22f, 0.95f), blockRaycasts: false);
-            SetRect(warnPill, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 6f), new Vector2(596f, 26f));
-            _warningBannerBg = warnPill.GetComponent<Image>();
-            _warningBannerText = CreateLabel(warnPill.transform, "Next Forecast: Drought", 13, FontStyle.Bold, TextAnchor.MiddleCenter, Vector2.zero, new Vector2(580f, 24f), new Color(0.95f, 0.90f, 0.72f));
+            string[] icons = { "res_food", "res_wood", "res_gold", "res_pop" };
+            for (int k = 0; k < 4; k++)
+            {
+                int idx = k;
+                GameObject chip = UISkin.Node($"ResChip_{k}", b);
+                UISkin.Rect(chip, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(10f + k * 176f, -3f), new Vector2(170f, 44f));
+                Image hit = chip.AddComponent<Image>();
+                hit.color = new Color(0f, 0f, 0f, 0f);
+                UISkin.Icon("Icon", chip.transform, icons[k], new Vector2(22f, 0f), new Vector2(40f, 40f), new Vector2(0f, 0.5f));
+                Text amount = Txt(chip.transform, "0", 23, UISkin.TextLight, TextAnchor.MiddleLeft,
+                    new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(46f, 7f), new Vector2(120f, 28f));
+                amount.fontStyle = FontStyle.Bold;
+                Text rate = Txt(chip.transform, "", 13, new Color(0.6f, 0.92f, 0.55f), TextAnchor.MiddleLeft,
+                    new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(47f, -13f), new Vector2(120f, 18f));
+                _resChips[k] = new ResChip { Amount = amount, Rate = rate };
+                UISkin.Hover(chip, () => _hoverRes = idx, () => { if (_hoverRes == idx) _hoverRes = -1; });
+                if (k < 3) Flat("Sep", b, new Color(0.79f, 0.64f, 0.38f, 0.35f), new Vector2(0f, 1f), new Vector2(0.5f, 1f),
+                    new Vector2(10f + k * 176f + 172f, -10f), new Vector2(1f, 30f));
+            }
 
-            _subEventPill = CreatePanel("SubEventAlertPill", _inGameRoot.transform, new Color(0.14f, 0.34f, 0.22f, 0.94f), blockRaycasts: false);
-            SetRect(_subEventPill, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -110f), new Vector2(560f, 38f));
-            _subEventText = CreateLabel(_subEventPill.transform, "MUFFALO MIGRATION", 14, FontStyle.Bold, TextAnchor.MiddleLeft, new Vector2(-52f, 0f), new Vector2(420f, 32f), new Color(1f, 0.94f, 0.68f));
-            CreateButton(_subEventPill.transform, "Git", new Vector2(224f, 0f), new Vector2(92f, 28f), new Color(0.28f, 0.58f, 0.36f, 1f), 13, () =>
+            // Hanging centre tab: clock, season, progress, warning
+            Image tab = Panel("CenterTab", _inGameRoot.transform, "bar_center", new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), Vector2.zero, new Vector2(400f, 100f), raycast: true);
+            Transform t = tab.transform;
+            UISkin.Icon("ClockIcon", t, "ico_time", new Vector2(-62f, -22f), new Vector2(26f, 26f), new Vector2(0.5f, 1f));
+            _topClockText = Txt(t, "00:00", 25, UISkin.Gold, TextAnchor.MiddleLeft, new Vector2(0.5f, 1f), new Vector2(0f, 0.5f),
+                new Vector2(-44f, -22f), new Vector2(120f, 32f), title: true);
+            _topPhaseText = Txt(t, "", 15, UISkin.TextLight, TextAnchor.MiddleCenter, new Vector2(0.5f, 1f), new Vector2(0.5f, 0.5f),
+                new Vector2(0f, -48f), new Vector2(330f, 20f));
+            Image track = Flat("PhaseTrack", t, new Color(0.05f, 0.06f, 0.08f, 0.95f), new Vector2(0.5f, 1f), new Vector2(0.5f, 0.5f),
+                new Vector2(0f, -64f), new Vector2(250f, 6f));
+            _phaseFillImg = Flat("PhaseFill", track.transform, UISkin.Gold, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), Vector2.zero, new Vector2(0f, 6f));
+            _phaseFill = _phaseFillImg.rectTransform;
+            _phaseFill.anchorMin = new Vector2(0f, 0f);
+            _phaseFill.anchorMax = new Vector2(0f, 1f);
+            _phaseFill.sizeDelta = new Vector2(0f, 0f);
+            _topNextText = Txt(t, "", 12, UISkin.TextMuted, TextAnchor.MiddleCenter, new Vector2(0.5f, 1f), new Vector2(0.5f, 0.5f),
+                new Vector2(0f, -79f), new Vector2(330f, 16f));
+
+            // Event ribbon (season change, eliminations) drops from the tab
+            _eventRoot = UISkin.Node("EventRibbon", _inGameRoot.transform);
+            UISkin.Rect(_eventRoot, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -100f), new Vector2(760f, 150f));
+            _eventGroup = _eventRoot.AddComponent<CanvasGroup>();
+            _eventGroup.blocksRaycasts = false;
+            _eventGroup.interactable = false;
+            Image bodyPanel = Panel("EventBody", _eventRoot.transform, "panel_dark", new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -26f), new Vector2(700f, 112f));
+            _eventBody = Txt(bodyPanel.transform, "", 14, UISkin.TextLight, TextAnchor.MiddleCenter, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                new Vector2(0f, -12f), new Vector2(660f, 80f));
+            _eventBody.lineSpacing = 1.05f;
+            _eventRibbon = Panel("Ribbon", _eventRoot.transform, "ribbon", new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), Vector2.zero, new Vector2(760f, 50f));
+            _eventTitle = Txt(_eventRibbon.transform, "", 22, Color.white, TextAnchor.MiddleCenter, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                new Vector2(0f, 1f), new Vector2(640f, 36f), title: true);
+            Shadow ts = _eventTitle.gameObject.AddComponent<Shadow>();
+            ts.effectColor = new Color(0f, 0f, 0f, 0.9f);
+            ts.effectDistance = new Vector2(2f, -2f);
+            _eventRoot.SetActive(false);
+
+            // Bonus sub-event pill (hangs under the bar, right of the tab)
+            Image pill = Panel("SubEventPill", _inGameRoot.transform, "panel_dark", new Vector2(0.5f, 1f), new Vector2(0f, 1f), new Vector2(206f, -50f),
+                new Vector2(330f, 40f), raycast: true);
+            _subEventPill = pill.gameObject;
+            UISkin.Icon("Icon", pill.transform, "ico_event", new Vector2(22f, 0f), new Vector2(28f, 28f), new Vector2(0f, 0.5f));
+            _subEventText = Txt(pill.transform, "", 13, new Color(1f, 0.92f, 0.68f), TextAnchor.MiddleLeft, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f),
+                new Vector2(40f, 0f), new Vector2(222f, 34f));
+            _subEventText.horizontalOverflow = HorizontalWrapMode.Wrap;
+            _subEventText.lineSpacing = 0.95f;
+            Button go = UISkin.Button(pill.transform, "Git", new Vector2(-8f, 0f), new Vector2(58f, 28f), () =>
             {
                 if (RTSCameraController.Instance != null && RTSMatchManager.Instance != null)
                     RTSCameraController.Instance.FocusWorldPoint(RTSMatchManager.Instance.ClimateNet.Value.SubEventWorldPos);
-            });
+            }, primary: true, fontSize: 14, anchor: new Vector2(1f, 0.5f));
+            ((RectTransform)go.transform).pivot = new Vector2(1f, 0.5f);
             _subEventPill.SetActive(false);
 
-            // --- 2. TOP-LEFT 4-ARCHETYPE BROADCAST CARDS (non-raycast backgrounds so drag-box passes cleanly!) ---
-            for (int i = 0; i < 4; i++)
+            // Right: follow (spectator), speed, MENÜ
+            _topFollowText = Txt(b, "", 15, UISkin.TextLight, TextAnchor.MiddleRight, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f),
+                new Vector2(-316f, 2f), new Vector2(250f, 30f));
+            _followPrev = UISkin.Button(b, "◄", new Vector2(-582f, 2f), new Vector2(28f, 28f), () => CycleFollow(-1), fontSize: 13,
+                anchor: new Vector2(1f, 0.5f)).gameObject;
+            _followNext = UISkin.Button(b, "►", new Vector2(-296f, 2f), new Vector2(28f, 28f), () => CycleFollow(1), fontSize: 13,
+                anchor: new Vector2(1f, 0.5f)).gameObject;
+            float[] speeds = { 1f, 2f, 4f };
+            for (int s = 0; s < 3; s++)
             {
-                int teamIdx = i;
-                Color tCol = RTSTeamColors.GetColor(i);
-                GameObject card = CreatePanel($"TeamCard_{i}", _inGameRoot.transform, new Color(0.06f, 0.08f, 0.11f, 0.86f), blockRaycasts: false);
-                SetRect(card, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(14f, -12f - i * 112f), new Vector2(356f, 104f));
-
-                GameObject stripe = CreatePanel("TeamStripe", card.transform, tCol, blockRaycasts: false);
-                SetRect(stripe, new Vector2(0f, 0f), new Vector2(0f, 1f), new Vector2(0f, 0.5f), Vector2.zero, new Vector2(7f, 0f));
-
-                Text header = CreateLabel(card.transform, $"T{i + 1} Warlord", 13, FontStyle.Bold, TextAnchor.MiddleLeft,
-                    new Vector2(-46f, 36f), new Vector2(244f, 22f), Color.Lerp(tCol, Color.white, 0.35f));
-                header.supportRichText = true;
-
-                Text stats = CreateLabel(card.transform, "", 12, FontStyle.Normal, TextAnchor.MiddleLeft,
-                    new Vector2(4f, 13f), new Vector2(336f, 20f), new Color(0.88f, 0.91f, 0.94f));
-                stats.supportRichText = true;
-                stats.horizontalOverflow = HorizontalWrapMode.Overflow;
-
-                Text army = CreateLabel(card.transform, "", 12, FontStyle.Normal, TextAnchor.MiddleLeft,
-                    new Vector2(4f, -10f), new Vector2(336f, 20f), new Color(0.88f, 0.91f, 0.94f));
-                army.supportRichText = true;
-                army.horizontalOverflow = HorizontalWrapMode.Overflow;
-
-                Text intent = CreateLabel(card.transform, "", 12, FontStyle.Italic, TextAnchor.MiddleLeft,
-                    new Vector2(4f, -33f), new Vector2(336f, 20f), new Color(0.62f, 0.88f, 0.98f));
-                intent.supportRichText = true;
-                intent.horizontalOverflow = HorizontalWrapMode.Overflow;
-
-                CreateButton(card.transform, "Kamp", new Vector2(104f, 36f), new Vector2(54f, 22f), new Color(0.18f, 0.22f, 0.28f, 1f), 11, () =>
-                {
-                    NetworkBuilding th = RTSPlayerController.FindTeamTownHall(teamIdx);
-                    if (th != null && RTSCameraController.Instance != null)
-                        RTSCameraController.Instance.FocusWorldPoint(th.transform.position);
-                });
-
-                CreateButton(card.transform, "Ordu", new Vector2(154f, 36f), new Vector2(42f, 22f), new Color(0.16f, 0.32f, 0.38f, 1f), 11, () =>
-                {
-                    FocusTeamScoutOrArmy(teamIdx);
-                });
-
-                _teamCards[i] = new TeamCardUI
-                {
-                    Bg = card.GetComponent<Image>(),
-                    HeaderText = header,
-                    StatsText = stats,
-                    ArmyText = army,
-                    IntentText = intent
-                };
+                float sp = speeds[s];
+                Button sb = UISkin.Button(b, $"{sp:0}x", new Vector2(-252f + s * 44f, 2f), new Vector2(40f, 30f), () => SetGameSpeed(sp), fontSize: 13,
+                    anchor: new Vector2(1f, 0.5f));
+                _speedBtnImgs[s] = sb.GetComponent<Image>();
             }
+            Button menu = UISkin.Button(b, "MENÜ", new Vector2(-72f, 2f), new Vector2(120f, 34f), () => SetPauseMenu(true), primary: true, fontSize: 15,
+                anchor: new Vector2(1f, 0.5f));
 
-            // --- 3. TOP-RIGHT SPEED, TACTICAL VECTORS & MONTE CARLO CAPSULE ---
-            GameObject rightBar = CreatePanel("TopRightControls", _inGameRoot.transform, new Color(0.06f, 0.08f, 0.11f, 0.90f), blockRaycasts: false);
-            SetRect(rightBar, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-14f, -12f), new Vector2(430f, 52f));
-
-            CreateButton(rightBar.transform, "1x", new Vector2(-176f, 0f), new Vector2(52f, 34f), new Color(0.18f, 0.24f, 0.32f, 1f), 13, () => Time.timeScale = 1f);
-            CreateButton(rightBar.transform, "2x", new Vector2(-118f, 0f), new Vector2(52f, 34f), new Color(0.18f, 0.24f, 0.32f, 1f), 13, () => Time.timeScale = 2f);
-            CreateButton(rightBar.transform, "4x", new Vector2(-60f, 0f), new Vector2(52f, 34f), new Color(0.18f, 0.24f, 0.32f, 1f), 13, () => Time.timeScale = 4f);
-
-            GameObject vecBtn = CreateButton(rightBar.transform, "Vectors: ON", new Vector2(32f, 0f), new Vector2(115f, 34f), new Color(0.16f, 0.42f, 0.34f, 1f), 13, () =>
-            {
-                if (TacticalVisualDirector.Instance != null)
-                {
-                    TacticalVisualDirector.Instance.ShowTacticalVectors = !TacticalVisualDirector.Instance.ShowTacticalVectors;
-                    _vectorsBtnText.text = TacticalVisualDirector.Instance.ShowTacticalVectors ? "Vectors: ON" : "Vectors: OFF";
-                }
-            });
-            _vectorsBtnText = vecBtn.GetComponentInChildren<Text>();
-
-            CreateButton(rightBar.transform, "Monte Carlo", new Vector2(152f, 0f), new Vector2(108f, 34f), new Color(0.42f, 0.30f, 0.16f, 1f), 13, () =>
-            {
-                int seed = RTSMatchManager.Instance != null ? RTSMatchManager.Instance.MatchSeed : 2026;
-                var sum = MonteCarloRunner.RunBatch(300, seed);
-                _mcReportText.text = sum.FormatReport();
-                _mcModal.SetActive(true);
-            });
-
-            // --- 4. BOTTOM HUMAN COMMAND DECK (Rich Costs, Live Economy Strip, Control Groups & Tooltips!) ---
-            BuildHumanCommandDeck();
-
-            // Victory Banner
-            _victoryBanner = CreatePanel("VictoryBanner", _inGameRoot.transform, new Color(0.08f, 0.14f, 0.22f, 0.96f), blockRaycasts: false);
-            SetRect(_victoryBanner, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(640f, 110f));
-            _victoryText = CreateLabel(_victoryBanner.transform, "VICTORY!", 22, FontStyle.Bold, TextAnchor.MiddleCenter, Vector2.zero, new Vector2(600f, 90f), new Color(1f, 0.88f, 0.36f));
-            _victoryBanner.SetActive(false);
+            _resTooltip = Panel("ResourceTooltip", _inGameRoot.transform, "panel_dark", new Vector2(0f, 1f), new Vector2(0f, 1f),
+                new Vector2(10f, -56f), new Vector2(480f, 236f)).gameObject;
+            _resTooltipText = Txt(_resTooltip.transform, "", 14, UISkin.TextLight, TextAnchor.UpperLeft, new Vector2(0f, 1f), new Vector2(0f, 1f),
+                new Vector2(20f, -16f), new Vector2(440f, 210f));
+            _resTooltipText.lineSpacing = 1.08f;
+            _resTooltip.SetActive(false);
         }
 
-        private void BuildHumanCommandDeck()
+        private void SetGameSpeed(float s)
         {
-            // Offset +160px right so it never overlaps the bottom-left ObjectiveCard (370px)!
-            _humanDeckRoot = CreatePanel("HumanCommandDeck", _inGameRoot.transform, new Color(0.05f, 0.07f, 0.10f, 0.95f), blockRaycasts: true);
-            SetRect(_humanDeckRoot, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(160f, 10f), new Vector2(1380f, 152f));
+            if (_pausedTime) _speedBeforePause = s;
+            else Time.timeScale = s;
+        }
 
-            GameObject topStripe = CreatePanel("DeckAccent", _humanDeckRoot.transform, new Color(0.28f, 0.68f, 0.95f, 0.90f), blockRaycasts: false);
-            SetRect(topStripe, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), Vector2.zero, new Vector2(0f, 3f));
+        // ---------------------------------------------------------------- PLAYER LIST
+        private void BuildPlayerList()
+        {
+            Image p = Panel("PlayerList", _inGameRoot.transform, "panel_dark", new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-10f, -58f),
+                new Vector2(360f, 150f));
+            _scoreRoot = p.gameObject;
+            _scoreRect = p.rectTransform;
+            Txt(p.transform, "OYUNCULAR", 13, UISkin.GoldDim, TextAnchor.MiddleLeft, new Vector2(0f, 1f), new Vector2(0f, 1f),
+                new Vector2(16f, -8f), new Vector2(200f, 20f), title: true);
+            for (int i = 0; i < 4; i++)
+            {
+                int team = i;
+                GameObject row = UISkin.Node($"Row{i}", p.transform);
+                UISkin.Rect(row, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(10f, -30f - i * 30f), new Vector2(340f, 28f));
+                Image hit = row.AddComponent<Image>();
+                hit.color = new Color(1f, 1f, 1f, 0.03f);
+                Button rb = row.AddComponent<Button>();
+                rb.targetGraphic = hit;
+                rb.onClick.AddListener(() =>
+                {
+                    NetworkBuilding th = RTSPlayerController.FindTeamTownHall(team);
+                    if (th != null && RTSCameraController.Instance != null) RTSCameraController.Instance.FocusWorldPoint(th.transform.position);
+                    else FocusTeamScoutOrArmy(team);
+                });
+                Image stripe = Flat("Stripe", row.transform, RTSTeamColors.GetColor(i), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, -3f), new Vector2(5f, 22f));
+                Text name = Txt(row.transform, "", 14, UISkin.TextLight, TextAnchor.MiddleLeft, new Vector2(0f, 1f), new Vector2(0f, 1f),
+                    new Vector2(12f, -1f), new Vector2(170f, 24f));
+                name.horizontalOverflow = HorizontalWrapMode.Overflow;
+                Text stats = Txt(row.transform, "", 13, UISkin.TextLight, TextAnchor.MiddleRight, new Vector2(1f, 1f), new Vector2(1f, 1f),
+                    new Vector2(-4f, -1f), new Vector2(140f, 24f));
+                Text intent = Txt(row.transform, "", 11, new Color(0.62f, 0.82f, 0.94f), TextAnchor.MiddleLeft, new Vector2(0f, 1f), new Vector2(0f, 1f),
+                    new Vector2(12f, -22f), new Vector2(326f, 16f));
+                intent.horizontalOverflow = HorizontalWrapMode.Overflow;
+                _scoreRows[i] = new ScoreRow { Root = row, Stripe = stripe, Name = name, Stats = stats, Intent = intent };
+            }
+        }
 
-            // Row A: Prominent Live Player Resources & Supply Bar (left) + Quick Control Group Pills (right)
-            GameObject ecoBar = CreatePanel("PlayerEconomyBar", _humanDeckRoot.transform, new Color(0.09f, 0.12f, 0.17f, 0.96f), blockRaycasts: false);
-            SetRect(ecoBar, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -6f), new Vector2(-16f, 34f));
+        // ---------------------------------------------------------------- COMMAND CLUSTER (bottom-left)
+        private void BuildCommandCluster()
+        {
+            _cmdRoot = UISkin.Node("CommandCluster", _inGameRoot.transform);
+            Stretch(_cmdRoot);
+            Transform r = _cmdRoot.transform;
+            Vector2 bl = Vector2.zero;
 
-            _playerEconomyStripText = CreateLabel(ecoBar.transform, "", 14, FontStyle.Bold, TextAnchor.MiddleLeft,
-                new Vector2(-215f, 0f), new Vector2(910f, 30f), Color.white);
-            _playerEconomyStripText.supportRichText = true;
-            _playerEconomyStripText.horizontalOverflow = HorizontalWrapMode.Overflow;
+            // Soft dark backdrop so the medallions read on bright terrain
+            Image shade = UISkin.Icon("Shade", r, "glow", new Vector2(150f, 130f), new Vector2(420f, 340f), bl);
+            shade.color = new Color(0f, 0f, 0f, 0.55f);
+            shade.preserveAspect = false;
 
-            // Control Group Quick Pills [1]..[6] + Shift+1 hint
-            CreateLabel(ecoBar.transform, "<color=#9AA7B4>Gruplar (Shift+1..9 Ata):</color>", 11, FontStyle.Normal, TextAnchor.MiddleRight,
-                new Vector2(288f, 0f), new Vector2(150f, 26f), Color.white).supportRichText = true;
+            _unitBtn = UISkin.RoundButton(r, "ico_units", new Vector2(86f, 100f), 112f, () => TogglePage(CmdPage.Units), bl, "BİRLİK  [U]", 15);
+            _buildBtn = UISkin.RoundButton(r, "ico_build", new Vector2(212f, 100f), 112f, () => TogglePage(CmdPage.Build), bl, "İNŞA  [H]", 15);
+            _upgBtn = UISkin.RoundButton(r, "ico_upgrade", new Vector2(58f, 204f), 66f, () => TogglePage(CmdPage.Upgrades), bl);
+            _migrateBtn = UISkin.RoundButton(r, "act_migrate", new Vector2(149f, 222f), 66f, () => TriggerHumanDeckAction(8), bl);
+            _salvageBtn = UISkin.RoundButton(r, "act_salvage", new Vector2(240f, 204f), 66f, () => TriggerHumanDeckAction(9), bl);
+            _unitBtnImg = _unitBtn.GetComponent<Image>();
+            _buildBtnImg = _buildBtn.GetComponent<Image>();
+            _upgBtnImg = _upgBtn.GetComponent<Image>();
+            UISkin.Hover(_upgBtn.gameObject, () => _hoveredActionIdx = 100, () => { if (_hoveredActionIdx == 100) _hoveredActionIdx = -1; });
+            UISkin.Hover(_migrateBtn.gameObject, () => _hoveredActionIdx = 8, () => { if (_hoveredActionIdx == 8) _hoveredActionIdx = -1; });
+            UISkin.Hover(_salvageBtn.gameObject, () => _hoveredActionIdx = 9, () => { if (_hoveredActionIdx == 9) _hoveredActionIdx = -1; });
+            UISkin.Hover(_unitBtn.gameObject, () => _hoveredActionIdx = 101, () => { if (_hoveredActionIdx == 101) _hoveredActionIdx = -1; });
+            UISkin.Hover(_buildBtn.gameObject, () => _hoveredActionIdx = 102, () => { if (_hoveredActionIdx == 102) _hoveredActionIdx = -1; });
 
+            _pages[(int)CmdPage.Units] = BuildPage("BİRLİK ÜRET", "Ana Kamp ve Savaş Kampı'nda yetişir", new[] { 0, 1, 2 }, 300f);
+            _pages[(int)CmdPage.Build] = BuildPage("İNŞA ET", "Tıkla, sonra haritada yer seç", new[] { 3, 4, 5, 6, 7 }, 0f);
+            _pages[(int)CmdPage.Upgrades] = BuildPage("GELİŞTİRMELER", "Savaş Kampı gerekir · kalıcı", new[] { 10, 11, 12 }, 0f);
+
+            // Production queue block on the units page
+            Transform up = _pages[(int)CmdPage.Units].transform;
+            Flat("Divider", up, new Color(0.79f, 0.64f, 0.38f, 0.4f), new Vector2(0f, 1f), new Vector2(0.5f, 1f), new Vector2(326f, -40f), new Vector2(1f, 120f));
+            Txt(up, "ÜRETİM SIRASI", 13, UISkin.GoldDim, TextAnchor.MiddleLeft, new Vector2(0f, 1f), new Vector2(0f, 1f),
+                new Vector2(342f, -40f), new Vector2(260f, 20f), title: true);
+            for (int i = 0; i < 2; i++)
+            {
+                GameObject rowGo = UISkin.Node($"Prod{i}", up);
+                UISkin.Rect(rowGo, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(342f, -66f - i * 50f), new Vector2(260f, 44f));
+                Text lbl = Txt(rowGo.transform, "", 13, UISkin.TextLight, TextAnchor.MiddleLeft, new Vector2(0f, 1f), new Vector2(0f, 1f),
+                    Vector2.zero, new Vector2(260f, 20f));
+                lbl.horizontalOverflow = HorizontalWrapMode.Overflow;
+                Image track = Flat("Track", rowGo.transform, new Color(0.04f, 0.05f, 0.07f, 0.95f), new Vector2(0f, 1f), new Vector2(0f, 1f),
+                    new Vector2(0f, -24f), new Vector2(240f, 9f));
+                Image fill = Flat("Fill", track.transform, new Color(0.55f, 0.88f, 0.48f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), Vector2.zero, Vector2.zero);
+                RectTransform frt = fill.rectTransform;
+                frt.anchorMin = new Vector2(0f, 0f);
+                frt.anchorMax = new Vector2(0f, 1f);
+                _prodRows[i] = new ProdRow { Root = rowGo, Label = lbl, Fill = frt };
+            }
+            _prodEmpty = Txt(up, "Sırada birlik yok.\nBir birliğe tıkla veya kısayola bas.", 13, UISkin.TextMuted, TextAnchor.UpperLeft,
+                new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(342f, -66f), new Vector2(260f, 60f));
+
+            // Tooltip (above the command card)
+            _tooltipPanel = Panel("CommandTooltip", _cmdRoot.transform, "panel_dark", bl, Vector2.zero, new Vector2(16f, 270f), new Vector2(640f, 150f)).gameObject;
+            _tooltipTitleText = Txt(_tooltipPanel.transform, "", 16, UISkin.Gold, TextAnchor.MiddleLeft, new Vector2(0f, 1f), new Vector2(0f, 1f),
+                new Vector2(18f, -12f), new Vector2(604f, 24f), title: false);
+            _tooltipTitleText.fontStyle = FontStyle.Bold;
+            _tooltipCostText = Txt(_tooltipPanel.transform, "", 12, new Color(0.82f, 0.9f, 0.98f), TextAnchor.MiddleLeft, new Vector2(0f, 1f), new Vector2(0f, 1f),
+                new Vector2(18f, -38f), new Vector2(604f, 20f));
+            _tooltipDescText = Txt(_tooltipPanel.transform, "", 13, UISkin.TextLight, TextAnchor.UpperLeft, new Vector2(0f, 1f), new Vector2(0f, 1f),
+                new Vector2(18f, -62f), new Vector2(604f, 52f));
+            _tooltipReqText = Txt(_tooltipPanel.transform, "", 13, new Color(0.55f, 0.95f, 0.65f), TextAnchor.MiddleLeft, new Vector2(0f, 0f), new Vector2(0f, 0f),
+                new Vector2(18f, 10f), new Vector2(604f, 22f));
+            _tooltipPanel.SetActive(false);
+        }
+
+        private GameObject BuildPage(string title, string sub, int[] actions, float extraWidth)
+        {
+            float w = 28f + actions.Length * 100f + extraWidth;
+            Image page = Panel("CmdPage_" + title, _cmdRoot.transform, "frame_wood", Vector2.zero, Vector2.zero, new Vector2(290f, 14f), new Vector2(w, 176f), raycast: true);
+            Transform t = page.transform;
+            Txt(t, title, 16, UISkin.Gold, TextAnchor.MiddleLeft, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(18f, -12f), new Vector2(260f, 22f), title: true);
+            Txt(t, sub, 12, UISkin.TextMuted, TextAnchor.MiddleRight, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-18f, -13f), new Vector2(w - 220f, 20f));
+            for (int i = 0; i < actions.Length; i++)
+            {
+                int action = actions[i];
+                GameObject root = UISkin.Node("Slot_" + action, t);
+                UISkin.Rect(root, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(18f + i * 100f, -38f), new Vector2(90f, 90f));
+                Image frame = root.AddComponent<Image>();
+                frame.sprite = UISkin.Get("slot_frame");
+                frame.type = Image.Type.Sliced;
+                frame.raycastTarget = true;
+                Button btn = root.AddComponent<Button>();
+                btn.targetGraphic = frame;
+                ColorBlock cb = btn.colors;
+                cb.highlightedColor = new Color(1.2f, 1.15f, 1.05f);
+                cb.colorMultiplier = 1.25f;
+                btn.colors = cb;
+                btn.onClick.AddListener(() => TriggerHumanDeckAction(action));
+                Image icon = UISkin.Icon("Icon", root.transform, ActionIcons[action], new Vector2(0f, 2f), new Vector2(62f, 62f));
+                if (!string.IsNullOrEmpty(ActionKeys[action]))
+                {
+                    Image kb = Flat("Key", root.transform, new Color(0.05f, 0.06f, 0.08f, 0.92f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(5f, -5f), new Vector2(20f, 20f));
+                    Txt(kb.transform, ActionKeys[action], 13, UISkin.Gold, TextAnchor.MiddleCenter, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                        Vector2.zero, new Vector2(20f, 20f)).fontStyle = FontStyle.Bold;
+                }
+                Text badge = Txt(root.transform, "", 13, Color.white, TextAnchor.LowerRight, new Vector2(1f, 0f), new Vector2(1f, 0f),
+                    new Vector2(-6f, 4f), new Vector2(60f, 20f));
+                badge.fontStyle = FontStyle.Bold;
+                Text cost = Txt(t, "", 12, UISkin.TextLight, TextAnchor.UpperCenter, new Vector2(0f, 1f), new Vector2(0f, 1f),
+                    new Vector2(18f + i * 100f - 5f, -130f), new Vector2(100f, 34f));
+                cost.lineSpacing = 0.95f;
+                UISkin.Hover(root, () => _hoveredActionIdx = action, () => { if (_hoveredActionIdx == action) _hoveredActionIdx = -1; });
+
+                CmdSlot s = new CmdSlot { Action = action, Root = root, Frame = frame, Icon = icon, Cost = cost, Badge = badge };
+                _slots.Add(s);
+                _slotByAction[action] = s;
+            }
+            page.gameObject.SetActive(false);
+            return page.gameObject;
+        }
+
+        private void TogglePage(CmdPage p)
+        {
+            SetPage(_page == p ? CmdPage.None : p);
+        }
+
+        private void SetPage(CmdPage p)
+        {
+            _page = p;
+            for (int i = 1; i < _pages.Length; i++)
+                if (_pages[i] != null && _pages[i].activeSelf != (i == (int)p)) _pages[i].SetActive(i == (int)p);
+            Sprite on = UISkin.Get("btn_round_active"), off = UISkin.Get("btn_round");
+            if (on != null && off != null)
+            {
+                _unitBtnImg.sprite = p == CmdPage.Units ? on : off;
+                _buildBtnImg.sprite = p == CmdPage.Build ? on : off;
+                _upgBtnImg.sprite = p == CmdPage.Upgrades ? on : off;
+            }
+        }
+
+        // ---------------------------------------------------------------- SELECTION BAR (bottom-right)
+        private void BuildSelectionBar()
+        {
+            Image bar = Panel("SelectionBar", _inGameRoot.transform, "panel_dark", new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(-12f, 14f),
+                new Vector2(760f, 64f), raycast: true);
+            _selBar = bar.gameObject;
+            _selText = Txt(bar.transform, "", 14, UISkin.TextLight, TextAnchor.MiddleLeft, new Vector2(0f, 1f), new Vector2(0f, 1f),
+                new Vector2(18f, -8f), new Vector2(724f, 24f));
+            _selText.horizontalOverflow = HorizontalWrapMode.Overflow;
+            Txt(bar.transform, "Gruplar", 12, UISkin.TextMuted, TextAnchor.MiddleLeft, new Vector2(0f, 0f), new Vector2(0f, 0f),
+                new Vector2(18f, 8f), new Vector2(60f, 22f));
             for (int g = 0; g < 6; g++)
             {
                 int groupNum = g + 1;
-                GameObject pill = CreateButton(ecoBar.transform, $"[{groupNum}]", new Vector2(390f + g * 48f, 0f), new Vector2(44f, 26f),
-                    new Color(0.16f, 0.20f, 0.28f, 1f), 11, () =>
-                    {
-                        if (RTSPlayerController.Instance != null)
-                            RTSPlayerController.Instance.RecallControlGroup(groupNum);
-                    });
+                Button pill = UISkin.Button(bar.transform, $"{groupNum}", new Vector2(110f + g * 52f, 19f), new Vector2(48f, 24f), () =>
+                {
+                    if (RTSPlayerController.Instance != null) RTSPlayerController.Instance.RecallControlGroup(groupNum);
+                }, fontSize: 12, anchor: new Vector2(0f, 0f));
                 _groupPillBgs[g] = pill.GetComponent<Image>();
                 _groupPillTexts[g] = pill.GetComponentInChildren<Text>();
             }
+            Txt(bar.transform, "Shift+1..9: grup ata  ·  F: tüm ordu  ·  Boşluk: Ana Kamp", 12, UISkin.TextMuted, TextAnchor.MiddleRight,
+                new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(-16f, 8f), new Vector2(330f, 22f));
+            _selBar.SetActive(false);
+        }
 
-            // Row B: Selection & Control Hint Bar
-            _modeStatusText = CreateLabel(_humanDeckRoot.transform,
-                "Kutu Seç / Ctrl+Sol Tık: Çoklu Seç  •  Çift Tık: Aynı Türü Seç  •  Shift+1..9: Grup Ata  •  Sağ Tık: Hat Yürüyüşü",
-                12, FontStyle.Normal, TextAnchor.MiddleCenter, new Vector2(0f, 20f), new Vector2(1350f, 20f), new Color(0.76f, 0.86f, 0.94f));
-            _modeStatusText.supportRichText = true;
-
-            // Row C: 13 Two-Line Command Cards (Title + Live Color-Coded Cost/Requirement!)
-            string[] titles =
-            {
-                "[Z] Kalkanlı", "[X] Okçu", "[C] Akıncı",
-                "[Q] Çadır +5", "[E] Kaynak K.", "[T] Savaş K.", "[G] Ocak", "[Y] Gözcü K.",
-                "[R] Göç Et", "[V] Kamp Sök", "Kalkan Duv.+", "Tepe Oku+", "Meşale+"
-            };
-
-            float cardWidth = 100f;
-            float spacing = 104.5f;
-            float startX = -spacing * 6f;
-
-            for (int b = 0; b < titles.Length; b++)
-            {
-                int idx = b;
-                GameObject cardGo = CreatePanel($"CmdCard_{b}", _humanDeckRoot.transform, new Color(0.14f, 0.20f, 0.28f, 1f), blockRaycasts: true);
-                RectTransform crt = cardGo.GetComponent<RectTransform>();
-                crt.anchoredPosition = new Vector2(startX + b * spacing, -31f);
-                crt.sizeDelta = new Vector2(cardWidth, 68f);
-
-                Button btn = cardGo.AddComponent<Button>();
-                btn.targetGraphic = cardGo.GetComponent<Image>();
-                btn.onClick.AddListener(() => TriggerHumanDeckAction(idx));
-
-                // Hover listeners for detailed unit/building tooltip!
-                EventTrigger trig = cardGo.AddComponent<EventTrigger>();
-                EventTrigger.Entry enterEntry = new EventTrigger.Entry { eventID = EventTriggerType.PointerEnter };
-                enterEntry.callback.AddListener(_ => _hoveredActionIdx = idx);
-                trig.triggers.Add(enterEntry);
-
-                EventTrigger.Entry exitEntry = new EventTrigger.Entry { eventID = EventTriggerType.PointerExit };
-                exitEntry.callback.AddListener(_ => { if (_hoveredActionIdx == idx) _hoveredActionIdx = -1; });
-                trig.triggers.Add(exitEntry);
-
-                Text titleTxt = CreateLabel(cardGo.transform, titles[b], 12, FontStyle.Bold, TextAnchor.MiddleCenter,
-                    new Vector2(0f, 15f), new Vector2(cardWidth - 4f, 24f), Color.white);
-                titleTxt.supportRichText = true;
-
-                Text costTxt = CreateLabel(cardGo.transform, "", 10, FontStyle.Normal, TextAnchor.MiddleCenter,
-                    new Vector2(0f, -13f), new Vector2(cardWidth - 4f, 34f), new Color(0.84f, 0.90f, 0.96f));
-                costTxt.supportRichText = true;
-                costTxt.lineSpacing = 1.05f;
-
-                _deckCards[b] = new DeckCardUI
-                {
-                    Bg = cardGo.GetComponent<Image>(),
-                    TitleText = titleTxt,
-                    CostText = costTxt
-                };
-            }
-
-            // Floating Rich Tooltip Panel right above the Command Deck!
-            _tooltipPanel = CreatePanel("CommandTooltipPanel", _inGameRoot.transform, new Color(0.05f, 0.07f, 0.11f, 0.97f), blockRaycasts: false);
-            SetRect(_tooltipPanel, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(160f, 168f), new Vector2(690f, 134f));
-            Outline tipOutline = _tooltipPanel.AddComponent<Outline>();
-            tipOutline.effectColor = new Color(0.35f, 0.72f, 0.98f, 0.75f);
-            tipOutline.effectDistance = new Vector2(1.5f, -1.5f);
-
-            _tooltipTitleText = CreateLabel(_tooltipPanel.transform, "", 15, FontStyle.Bold, TextAnchor.MiddleLeft,
-                new Vector2(0f, 46f), new Vector2(660f, 24f), new Color(1f, 0.90f, 0.55f));
-            _tooltipTitleText.supportRichText = true;
-
-            _tooltipCostText = CreateLabel(_tooltipPanel.transform, "", 12, FontStyle.Bold, TextAnchor.MiddleLeft,
-                new Vector2(0f, 22f), new Vector2(660f, 22f), new Color(0.82f, 0.94f, 1f));
-            _tooltipCostText.supportRichText = true;
-
-            _tooltipDescText = CreateLabel(_tooltipPanel.transform, "", 12, FontStyle.Normal, TextAnchor.UpperLeft,
-                new Vector2(0f, -8f), new Vector2(660f, 38f), new Color(0.88f, 0.91f, 0.95f));
-            _tooltipDescText.supportRichText = true;
-            _tooltipDescText.horizontalOverflow = HorizontalWrapMode.Wrap;
-
-            _tooltipReqText = CreateLabel(_tooltipPanel.transform, "", 13, FontStyle.Bold, TextAnchor.MiddleLeft,
-                new Vector2(0f, -46f), new Vector2(660f, 24f), new Color(0.55f, 0.95f, 0.65f));
-            _tooltipReqText.supportRichText = true;
-
-            _tooltipPanel.SetActive(false);
-
-            // High-Visibility Action Feedback Toast ("What I Lack" instant alert!)
-            _toastBanner = CreatePanel("PlayerActionToast", _inGameRoot.transform, new Color(0.56f, 0.14f, 0.12f, 0.96f), blockRaycasts: false);
-            SetRect(_toastBanner, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(160f, 310f), new Vector2(760f, 42f));
-            _toastBg = _toastBanner.GetComponent<Image>();
+        // ---------------------------------------------------------------- TOAST
+        private void BuildToast()
+        {
+            Image t = Panel("PlayerActionToast", _inGameRoot.transform, "panel_dark", new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -268f),
+                new Vector2(780f, 46f));
+            _toastBanner = t.gameObject;
+            _toastBg = t;
             _toastGroup = _toastBanner.AddComponent<CanvasGroup>();
             _toastGroup.blocksRaycasts = false;
             _toastGroup.interactable = false;
-            _toastText = CreateLabel(_toastBanner.transform, "", 14, FontStyle.Bold, TextAnchor.MiddleCenter,
-                Vector2.zero, new Vector2(736f, 36f), Color.white);
-            _toastText.supportRichText = true;
+            _toastText = Txt(t.transform, "", 15, UISkin.TextLight, TextAnchor.MiddleCenter, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                Vector2.zero, new Vector2(750f, 40f));
+            _toastText.fontStyle = FontStyle.Bold;
             _toastBanner.SetActive(false);
+        }
+
+        // ---------------------------------------------------------------- TUTORIAL
+        private void BuildTutorial()
+        {
+            _tutGlow = UISkin.Icon("TutGlow", _cmdRoot.transform, "ring_glow", Vector2.zero, new Vector2(170f, 170f), Vector2.zero).rectTransform;
+            _tutGlow.gameObject.SetActive(false);
+            _tutArrow = UISkin.Icon("TutArrow", _cmdRoot.transform, "tut_arrow", Vector2.zero, new Vector2(40f, 50f), Vector2.zero).rectTransform;
+            _tutArrow.gameObject.SetActive(false);
+
+            Image card = Panel("TutorialCard", _cmdRoot.transform, "frame_wood", Vector2.zero, Vector2.zero, new Vector2(16f, 290f), new Vector2(460f, 128f), raycast: true);
+            _tutRoot = card.gameObject;
+            UISkin.Icon("Scroll", card.transform, "ico_scroll", new Vector2(36f, -38f), new Vector2(40f, 40f), new Vector2(0f, 1f));
+            Txt(card.transform, "EĞİTİM", 13, UISkin.GoldDim, TextAnchor.MiddleLeft, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(64f, -16f),
+                new Vector2(200f, 18f), title: true);
+            _tutText = Txt(card.transform, "", 14, UISkin.TextLight, TextAnchor.UpperLeft, new Vector2(0f, 1f), new Vector2(0f, 1f),
+                new Vector2(64f, -36f), new Vector2(380f, 84f));
+            _tutText.lineSpacing = 1.05f;
+            Button skip = UISkin.Button(card.transform, "Atla", new Vector2(-12f, -12f), new Vector2(64f, 24f), () => SetTutorialStep(99), fontSize: 12,
+                anchor: new Vector2(1f, 1f));
+            ((RectTransform)skip.transform).pivot = new Vector2(1f, 1f);
+            _tutRoot.SetActive(false);
+        }
+
+        // ---------------------------------------------------------------- VICTORY
+        private void BuildVictory()
+        {
+            Image v = Panel("VictoryBanner", _inGameRoot.transform, "frame_wood", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0f, 60f),
+                new Vector2(860f, 230f), raycast: true);
+            _victoryBanner = v.gameObject;
+            UISkin.Icon("Ornament", v.transform, "ornament", new Vector2(0f, -20f), new Vector2(560f, 30f), new Vector2(0.5f, 1f));
+            _victoryText = Txt(v.transform, "", 30, UISkin.Gold, TextAnchor.MiddleCenter, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                new Vector2(0f, 18f), new Vector2(800f, 120f));
+            _victoryText.font = UISkin.TitleFont;
+            UISkin.Button(v.transform, "ANA MENÜYE DÖN", new Vector2(0f, -76f), new Vector2(280f, 50f), () =>
+            {
+                if (MainMenuUI.Instance != null) MainMenuUI.Instance.ReturnToMainMenu(null);
+            }, primary: true, fontSize: 17);
+            _victoryBanner.SetActive(false);
+        }
+
+        // ---------------------------------------------------------------- PAUSE MENU (ESC)
+        private void BuildPauseMenu(Transform parent)
+        {
+            _pauseRoot = UISkin.Node("PauseMenu", parent);
+            Stretch(_pauseRoot);
+            Image dim = _pauseRoot.AddComponent<Image>();
+            dim.color = new Color(0.02f, 0.03f, 0.05f, 0.62f);
+            dim.raycastTarget = true;
+
+            Image p = Panel("PausePanel", _pauseRoot.transform, "frame_wood", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero,
+                new Vector2(480f, 700f), raycast: true);
+            Transform t = p.transform;
+            _pauseTitle = Txt(t, "OYUN DURAKLATILDI", 28, UISkin.Gold, TextAnchor.MiddleCenter, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f),
+                new Vector2(0f, -30f), new Vector2(440f, 40f), title: true);
+            UISkin.Icon("Ornament", t, "ornament", new Vector2(0f, -76f), new Vector2(400f, 26f), new Vector2(0.5f, 1f));
+
+            float y = -122f;
+            const float step = 62f;
+            UISkin.Button(t, "OYUNA DEVAM", new Vector2(0f, y), new Vector2(360f, 52f), () => SetPauseMenu(false), primary: true, fontSize: 18,
+                anchor: new Vector2(0.5f, 1f));
+            UISkin.Button(t, "NASIL OYNANIR", new Vector2(0f, y - step), new Vector2(360f, 48f), () => _helpPage.SetActive(!_helpPage.activeSelf),
+                fontSize: 16, anchor: new Vector2(0.5f, 1f));
+
+            Txt(t, "OYUN HIZI", 13, UISkin.GoldDim, TextAnchor.MiddleLeft, new Vector2(0.5f, 1f), new Vector2(0f, 0.5f), new Vector2(-180f, y - step * 2f),
+                new Vector2(140f, 22f), title: true);
+            float[] speeds = { 1f, 2f, 4f };
+            for (int s = 0; s < 3; s++)
+            {
+                float sp = speeds[s];
+                UISkin.Button(t, $"{sp:0}x", new Vector2(18f + s * 62f, y - step * 2f), new Vector2(56f, 40f), () => SetGameSpeed(sp), fontSize: 15,
+                    anchor: new Vector2(0.5f, 1f));
+            }
+
+            Button vec = UISkin.Button(t, "TAKTİK OKLARI: AÇIK", new Vector2(0f, y - step * 3f), new Vector2(360f, 46f), () =>
+            {
+                if (TacticalVisualDirector.Instance == null) return;
+                TacticalVisualDirector.Instance.ShowTacticalVectors = !TacticalVisualDirector.Instance.ShowTacticalVectors;
+            }, fontSize: 15, anchor: new Vector2(0.5f, 1f));
+            _pauseVectorsLabel = vec.GetComponentInChildren<Text>();
+            UISkin.Button(t, "DENGE RAPORU (Monte Carlo)", new Vector2(0f, y - step * 4f), new Vector2(360f, 46f), ShowMonteCarlo,
+                tint: new Color(0.48f, 0.42f, 0.36f), fontSize: 15, anchor: new Vector2(0.5f, 1f));
+            _pauseMenuBtn = UISkin.Button(t, "ANA MENÜYE DÖN", new Vector2(0f, y - step * 5f - 10f), new Vector2(360f, 48f), () => ArmConfirm(1),
+                tint: new Color(0.58f, 0.34f, 0.28f), fontSize: 16, anchor: new Vector2(0.5f, 1f));
+            _pauseQuitBtn = UISkin.Button(t, "OYUNDAN ÇIK", new Vector2(0f, y - step * 6f - 10f), new Vector2(360f, 48f), () => ArmConfirm(2),
+                tint: new Color(0.5f, 0.26f, 0.22f), fontSize: 16, anchor: new Vector2(0.5f, 1f));
+            _pauseHint = Txt(t, "", 13, UISkin.TextMuted, TextAnchor.MiddleCenter, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 26f),
+                new Vector2(420f, 40f));
+
+            // How to play page (right of the menu)
+            Image help = Panel("HowToPlay", _pauseRoot.transform, "frame_parchment", new Vector2(0.5f, 0.5f), new Vector2(0f, 0.5f), new Vector2(262f, 0f),
+                new Vector2(560f, 640f), raycast: true);
+            _helpPage = help.gameObject;
+            Color ink = new Color(0.22f, 0.13f, 0.05f);
+            Txt(help.transform, "NASIL OYNANIR?", 24, ink, TextAnchor.MiddleCenter, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -26f),
+                new Vector2(500f, 34f), title: true, outline: false);
+            Text body = Txt(help.transform,
+                "<b>AMAÇ:</b> Rakip takımın bütün <b>Ana Kamp</b>larını yık — son ayakta kalan takım kazanır.\n\n" +
+                "<b>1. Bölge al</b> — Askerlerin bir kaynak noktasında durunca bölge senin rengine döner.\n" +
+                "<b>2. Kaynak Kampı kur</b> — [E] ile ele geçirdiğin noktaya kur: işçisiz, sürekli gelir.\n" +
+                "<b>3. Ordu kur</b> — Sol alttaki <b>BİRLİK</b> düğmesi (U): Kalkanlı [Z], Okçu [X], Akıncı [C].\n" +
+                "<b>4. Krizlere hazırlan</b> — Kuraklık, Kış ve Sel haritayı değiştirir; gerekirse [R] ile kampını taşı.\n\n" +
+                "<b>Güç döngüsü:</b>  Kalkanlı › Akıncı › Okçu › Kalkanlı\n\n" +
+                "<b>Kontroller</b>\n" +
+                "Sol tık / kutu çiz: seç  ·  Sağ tık: yürü / saldır\n" +
+                "Çift tık: ekrandaki aynı türü seç  ·  F: tüm ordu\n" +
+                "Shift+1..9: grup ata, 1..9: grubu seç (çift bas: kamera)\n" +
+                "WASD / kenar: kamera  ·  Boşluk: Ana Kamp  ·  B: çatışmaya git\n" +
+                "U: Birlik menüsü  ·  H: İnşa menüsü  ·  ESC: bu menü",
+                15, ink, TextAnchor.UpperLeft, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -76f), new Vector2(490f, 540f), outline: false);
+            body.lineSpacing = 1.1f;
+            _helpPage.SetActive(false);
+
+            _pauseRoot.SetActive(false);
+        }
+
+        private void ArmConfirm(int which)
+        {
+            if (_confirmAction == which && _confirmTimer > 0f)
+            {
+                _confirmAction = 0;
+                if (which == 1)
+                {
+                    SetPauseMenu(false);
+                    if (MainMenuUI.Instance != null) MainMenuUI.Instance.ReturnToMainMenu(null);
+                }
+                else
+                {
+#if UNITY_EDITOR
+                    UnityEditor.EditorApplication.isPlaying = false;
+#else
+                    Application.Quit();
+#endif
+                }
+                return;
+            }
+            _confirmAction = which;
+            _confirmTimer = 4f;
+        }
+
+        private bool CanPauseTime()
+        {
+            NetworkManager nm = NetworkManager.Singleton;
+            if (nm == null || !nm.IsServer) return false;
+            return nm.ConnectedClientsIds.Count <= 1;
+        }
+
+        private void SetPauseMenu(bool open)
+        {
+            if (IsPauseMenuOpen == open) return;
+            IsPauseMenuOpen = open;
+            RTSPlayerController.InputBlocked = open;
+            _pauseRoot.SetActive(open);
+            _pauseRoot.transform.SetAsLastSibling();
+            _helpPage.SetActive(false);
+            _confirmAction = 0;
+            if (open)
+            {
+                SetPage(CmdPage.None);
+                if (RTSPlayerController.Instance != null) RTSPlayerController.Instance.CurrentMode = PlacementCommandMode.None;
+                if (CanPauseTime())
+                {
+                    _speedBeforePause = Time.timeScale > 0.01f ? Time.timeScale : 1f;
+                    Time.timeScale = 0f;
+                    _pausedTime = true;
+                }
+                if (RTSCameraController.Instance != null) RTSCameraController.Instance.enabled = false;
+            }
+            else
+            {
+                if (_pausedTime)
+                {
+                    Time.timeScale = _speedBeforePause;
+                    _pausedTime = false;
+                }
+                if (RTSCameraController.Instance != null) RTSCameraController.Instance.enabled = true;
+            }
+        }
+
+        private void RefreshPauseMenu()
+        {
+            _pauseTitle.text = _pausedTime ? "OYUN DURAKLATILDI" : "MENÜ";
+            if (_confirmTimer > 0f)
+            {
+                _confirmTimer -= Time.unscaledDeltaTime;
+                if (_confirmTimer <= 0f) _confirmAction = 0;
+            }
+            bool online = RTSMatchManager.Instance != null && RTSMatchManager.Instance.SessionIsOnline.Value;
+            bool host = NetworkManager.Singleton != null && NetworkManager.Singleton.IsServer;
+            UISkin.SetButtonLabel(_pauseMenuBtn, _confirmAction == 1 ? "EMİN MİSİN? TEKRAR TIKLA" : "ANA MENÜYE DÖN");
+            UISkin.SetButtonLabel(_pauseQuitBtn, _confirmAction == 2 ? "EMİN MİSİN? TEKRAR TIKLA" : "OYUNDAN ÇIK");
+            string net = _pausedTime ? "Oyun durdu. ESC ile devam et."
+                       : "Çok oyunculu maç duraklatılamaz — oyun arkada sürüyor.";
+            if (_confirmAction == 1 && host && online) net = "<color=#FFB08A>Kurucu sensin: ana menüye dönersen maç herkes için kapanır.</color>";
+            _pauseHint.text = net;
+            bool vec = TacticalVisualDirector.Instance != null && TacticalVisualDirector.Instance.ShowTacticalVectors;
+            if (_pauseVectorsLabel != null) _pauseVectorsLabel.text = vec ? "TAKTİK OKLARI: AÇIK" : "TAKTİK OKLARI: KAPALI";
         }
 
         private void BuildMonteCarloModal(Transform parent)
         {
-            _mcModal = CreatePanel("MonteCarloModal", parent, new Color(0.05f, 0.07f, 0.10f, 0.98f), blockRaycasts: true);
-            SetRect(_mcModal, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(720f, 540f));
-
-            CreateLabel(_mcModal.transform, "MONTE CARLO ECONOMY, INFANTRY LINE & ANTI-SNOWBALL REPORT", 16, FontStyle.Bold, TextAnchor.MiddleCenter,
-                new Vector2(0f, 236f), new Vector2(680f, 30f), new Color(0.96f, 0.86f, 0.52f));
-
-            _mcReportText = CreateLabel(_mcModal.transform, "", 14, FontStyle.Normal, TextAnchor.UpperLeft,
-                new Vector2(0f, 12f), new Vector2(660f, 390f), new Color(0.88f, 0.94f, 0.90f));
-
-            CreateButton(_mcModal.transform, "Close Report", new Vector2(0f, -228f), new Vector2(220f, 40f),
-                new Color(0.24f, 0.32f, 0.42f, 1f), 14, () => _mcModal.SetActive(false));
-
+            Image m = Panel("MonteCarloModal", parent, "frame_wood", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(760f, 580f), raycast: true);
+            _mcModal = m.gameObject;
+            Txt(m.transform, "DENGE RAPORU · MONTE CARLO", 20, UISkin.Gold, TextAnchor.MiddleCenter, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f),
+                new Vector2(0f, -26f), new Vector2(700f, 30f), title: true);
+            _mcReportText = Txt(m.transform, "", 14, UISkin.TextLight, TextAnchor.UpperLeft, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f),
+                new Vector2(0f, -70f), new Vector2(680f, 420f));
+            UISkin.Button(m.transform, "KAPAT", new Vector2(0f, 40f), new Vector2(200f, 44f), () => _mcModal.SetActive(false), primary: true, fontSize: 15,
+                anchor: new Vector2(0.5f, 0f));
             _mcModal.SetActive(false);
         }
+
+        // =====================================================================
+        // UPDATE
+        // =====================================================================
 
         private void Update()
         {
@@ -507,18 +874,65 @@ namespace RTS.Gameplay
             UpdateToastFade();
 
             bool netActive = NetworkManager.Singleton != null && NetworkManager.Singleton.IsListening;
-            if (_lobbyRoot.activeSelf == netActive)
-                _lobbyRoot.SetActive(!netActive);
-
-            bool matchReady = netActive && RTSMatchManager.Instance != null && RTSMatchManager.Instance.IsSpawned;
+            bool matchReady = netActive && RTSMatchManager.Instance != null && RTSMatchManager.Instance.IsSpawned &&
+                              RTSMatchManager.Instance.MatchStarted.Value;
             if (_inGameRoot.activeSelf != matchReady)
                 _inGameRoot.SetActive(matchReady);
 
+            if (matchReady != _wasMatchReady)
+            {
+                _wasMatchReady = matchReady;
+                SetPage(CmdPage.None);
+                _tutStep = -1;
+                _tutMinUnits = int.MaxValue;
+                if (!matchReady)
+                {
+                    // (on match start the narrator may already have queued the first season ribbon this frame)
+                    _eventTimer = 0f;
+                    if (_eventRoot != null) _eventRoot.SetActive(false);
+                    SetPauseMenu(false);
+                }
+            }
+
             if (!matchReady) return;
 
-            RefreshNorthgardTimeline();
-            RefreshTeamCards();
-            RefreshHumanDeck();
+            RTSMatchManager mgr = RTSMatchManager.Instance;
+            int myTeam = mgr.GetLocalPlayerTeamId();
+            bool isPlayer = myTeam >= 0 && myTeam < mgr.PlayersNet.Count && !mgr.PlayersNet[myTeam].IsEliminated;
+
+            RefreshTopBar(mgr);
+            RefreshEventRibbon();
+            RefreshPlayerList(mgr, myTeam);
+            RefreshCommandCluster(mgr, myTeam, isPlayer);
+            RefreshSelectionBar(isPlayer);
+            RefreshTutorial(mgr, myTeam, isPlayer);
+            RefreshVictory(mgr);
+            if (IsPauseMenuOpen) RefreshPauseMenu();
+
+            // Spectators get the battle feed under the player list; players keep a clean screen
+            BattleFeedUI.Visible = !isPlayer;
+            BattleFeedUI.TopOffset = -58f - _scoreRect.sizeDelta.y - 8f;
+        }
+
+        private void LateUpdate()
+        {
+            if (!_wasMatchReady) return;
+            Keyboard kb = Keyboard.current;
+            if (kb == null) return;
+            if (EventSystem.current != null && EventSystem.current.currentSelectedGameObject != null &&
+                EventSystem.current.currentSelectedGameObject.GetComponent<InputField>() != null) return;
+
+            if (kb.escapeKey.wasPressedThisFrame && RTSPlayerController.EscConsumedFrame != Time.frameCount)
+            {
+                if (_mcModal.activeSelf) _mcModal.SetActive(false);
+                else if (IsPauseMenuOpen && _helpPage.activeSelf) _helpPage.SetActive(false);
+                else if (!IsPauseMenuOpen && _page != CmdPage.None) SetPage(CmdPage.None);
+                else SetPauseMenu(!IsPauseMenuOpen);
+            }
+
+            if (IsPauseMenuOpen || !_cmdRoot.activeSelf) return;
+            if (kb.uKey.wasPressedThisFrame) TogglePage(CmdPage.Units);
+            if (kb.hKey.wasPressedThisFrame) TogglePage(CmdPage.Build);
         }
 
         private void UpdateToastFade()
@@ -536,7 +950,7 @@ namespace RTS.Gameplay
         private void UpdateDragBoxVisual()
         {
             RTSPlayerController pc = RTSPlayerController.Instance;
-            if (pc == null || !pc.IsDraggingSelectionBox || Mouse.current == null)
+            if (pc == null || !pc.IsDraggingSelectionBox || Mouse.current == null || IsPauseMenuOpen)
             {
                 if (_selectionBoxRect.gameObject.activeSelf)
                     _selectionBoxRect.gameObject.SetActive(false);
@@ -552,55 +966,763 @@ namespace RTS.Gameplay
                 _selectionBoxRect.gameObject.SetActive(true);
         }
 
-        private void RefreshNorthgardTimeline()
+        // ---------------------------------------------------------------- top bar
+        private void RefreshTopBar(RTSMatchManager mgr)
         {
-            RTSMatchManager mgr = RTSMatchManager.Instance;
+            int me = mgr.GetLocalPlayerTeamId();
+            bool spectator = me < 0;
+            if (!spectator) _followTeam = me;
+            else if (_followTeam < 0 || !mgr.IsSlotActive(_followTeam))
+            {
+                _followTeam = -1;
+                for (int t = 0; t < 4; t++) if (mgr.IsSlotActive(t)) { _followTeam = t; break; }
+            }
+            if (_followPrev.activeSelf != spectator) { _followPrev.SetActive(spectator); _followNext.SetActive(spectator); }
+
+            // clock + season (every frame)
+            float clock = mgr.MatchClock.Value;
+            _topClockText.text = $"{(int)(clock / 60f):00}:{(int)(clock % 60f):00}";
             NetClimateState c = mgr.ClimateNet.Value;
             ClimatePhase cur = (ClimatePhase)c.CurrentPhase;
             ClimatePhase next = (ClimatePhase)c.NextPhase;
-
-            _seasonHeaderBg.color = GetPhaseColor(cur);
-            _seasonTitleText.text = $"{FormatPhaseTitle(cur)}   •   {c.PhaseTimeRemaining:F0} sn   (Deniz seviyesi {c.PermanentWaterTier}/3)";
-
+            Color pcol = Color.Lerp(GetPhaseColor(cur), Color.white, 0.45f);
+            _topPhaseText.text = $"<color=#{ColorUtility.ToHtmlStringRGB(pcol)}><b>{FormatPhaseTitle(cur)}</b></color>  <color=#A8A296>· {c.PhaseTimeRemaining:F0} sn</color>";
             float pct = 1f - Mathf.Clamp01(c.PhaseTimeRemaining / Mathf.Max(1f, c.PhaseDuration));
-            _seasonProgressFill.sizeDelta = new Vector2(596f * pct, 0f);
+            _phaseFill.sizeDelta = new Vector2(250f * pct, 0f);
 
             if (c.EarlyWarningActive)
             {
-                float pulse = 0.65f + 0.35f * Mathf.Sin(Time.unscaledTime * 7f);
-                _warningBannerBg.color = new Color(0.76f * pulse, 0.18f, 0.12f, 0.96f);
+                float pulse = 0.6f + 0.4f * Mathf.Sin(Time.unscaledTime * 7f);
+                _phaseFillImg.color = Color.Lerp(new Color(0.9f, 0.3f, 0.2f), new Color(1f, 0.7f, 0.4f), pulse);
                 bool isFinalFlood = next == ClimatePhase.Flood && c.PermanentWaterTier >= 2;
-                _warningBannerText.text = isFinalFlood
-                    ? $"⚠ {c.PhaseTimeRemaining:F0} SN SONRA BÜYÜK SON SEL: PLATOLAR DA BATACAK → MERKEZ TAÇ KALESİ'NE GÖÇ ET!"
-                    : $"⚠ {c.PhaseTimeRemaining:F0} SN SONRA KRİZ: {FormatPhaseTitle(next)}";
+                _topNextText.text = isFinalFlood
+                    ? $"<color=#FF7A5C><b>! {c.PhaseTimeRemaining:F0} sn: BÜYÜK SON SEL → TAÇ KALESİ'NE GÖÇ ET!</b></color>"
+                    : $"<color=#FF8A6A><b>! {c.PhaseTimeRemaining:F0} sn sonra kriz: {FormatPhaseTitle(next)}</b></color>";
             }
             else
             {
-                _warningBannerBg.color = new Color(0.13f, 0.16f, 0.21f, 0.95f);
-                _warningBannerText.text = $"Sıradaki mevsim: {FormatPhaseTitle(next)}";
+                _phaseFillImg.color = UISkin.Gold;
+                _topNextText.text = $"Sıradaki: {FormatPhaseTitle(next)}  ·  Deniz seviyesi {c.PermanentWaterTier}/3";
             }
 
             SubEventType sub = (SubEventType)c.ActiveSubEvent;
-            if (sub != SubEventType.None)
+            bool subOn = sub != SubEventType.None;
+            if (_subEventPill.activeSelf != subOn) _subEventPill.SetActive(subOn);
+            if (subOn)
             {
-                if (!_subEventPill.activeSelf) _subEventPill.SetActive(true);
-                string state = c.SubEventIsWarning ? $"{c.SubEventTimer:F0} sn sonra" : $"AKTİF {c.SubEventTimer:F0} sn";
-                _subEventText.text = $"★ {FormatSubEventName(sub)} ({state})";
-            }
-            else if (_subEventPill.activeSelf)
-            {
-                _subEventPill.SetActive(false);
+                string state = c.SubEventIsWarning ? $"{c.SubEventTimer:F0} sn sonra" : $"AKTİF · {c.SubEventTimer:F0} sn";
+                _subEventText.text = $"<b>{FormatSubEventName(sub)}</b>\n<color=#C9BFA8>{state}</color>";
             }
 
-            if (c.WinnerPlayerId >= 0)
+            // speed button highlight
+            float ts = _pausedTime ? _speedBeforePause : Time.timeScale;
+            for (int s = 0; s < 3; s++)
             {
-                if (!_victoryBanner.activeSelf) _victoryBanner.SetActive(true);
-                AIArchetype arch = (AIArchetype)mgr.PlayersNet[c.WinnerPlayerId].Archetype;
-                _victoryText.text = $"T{c.WinnerPlayerId + 1} ({ArchetypeTr(arch)}) ADAYI FETHETTİ!";
+                float sp = s == 0 ? 1f : s == 1 ? 2f : 4f;
+                _speedBtnImgs[s].color = Mathf.Approximately(ts, sp) ? new Color(0.78f, 0.62f, 0.32f) : UISkin.Slate;
+            }
+
+            _topRefresh -= Time.unscaledDeltaTime;
+            if (_topRefresh > 0f && _hoverRes < 0) return;
+            _topRefresh = 0.16f;
+
+            int team = _followTeam;
+            if (team < 0 || team >= mgr.PlayersNet.Count) return;
+            NetPlayerEconomyState ps = mgr.PlayersNet[team];
+            EcoBreakdown e = ComputeBreakdown(mgr, team);
+
+            Color tc = Color.Lerp(RTSTeamColors.GetColor(team), Color.white, 0.25f);
+            _topFollowText.text = spectator
+                ? $"<color=#A8A296>İzlenen:</color> <color=#{ColorUtility.ToHtmlStringRGB(tc)}><b>{TeamDisplayName(mgr, team)}</b></color>"
+                : $"<color=#{ColorUtility.ToHtmlStringRGB(tc)}><b>{TeamDisplayName(mgr, team)}</b></color>";
+
+            _resChips[0].Amount.text = ps.IsStarving ? $"<color=#FF5A3C>{ps.Food:F0}</color>" : $"{ps.Food:F0}";
+            _resChips[0].Rate.text = Rate(e.NetF);
+            _resChips[1].Amount.text = $"{ps.Timber:F0}";
+            _resChips[1].Rate.text = Rate(e.NetT);
+            _resChips[2].Amount.text = $"{ps.GoldCoal:F0}";
+            _resChips[2].Rate.text = Rate(e.NetG);
+            bool full = ps.CurrentSupply + 1f > ps.SupplyCap;
+            _resChips[3].Amount.text = full ? $"<color=#FF7A5C>{ps.CurrentSupply:F0}/{ps.SupplyCap}</color>" : $"{ps.CurrentSupply:F0}/{ps.SupplyCap}";
+            _resChips[3].Rate.text = full ? "<color=#FF7A5C>NÜFUS DOLU</color>" : "<color=#A8A296>nüfus</color>";
+
+            bool show = _hoverRes >= 0;
+            if (_resTooltip.activeSelf != show) _resTooltip.SetActive(show);
+            if (!show) return;
+            ((RectTransform)_resTooltip.transform).anchoredPosition = new Vector2(10f + _hoverRes * 176f, -56f);
+            _resTooltipText.text = BuildResourceTooltip(mgr, ps, e, _hoverRes, cur);
+        }
+
+        private void RefreshEventRibbon()
+        {
+            if (_eventTimer <= 0f) return;
+            _eventTimer -= Time.unscaledDeltaTime;
+            float a = _eventTimer > EventDuration - 0.35f ? (EventDuration - _eventTimer) / 0.35f
+                    : _eventTimer < 0.8f ? _eventTimer / 0.8f : 1f;
+            _eventGroup.alpha = Mathf.Clamp01(a);
+            float drop = (1f - Mathf.Clamp01(a)) * 24f;
+            ((RectTransform)_eventRoot.transform).anchoredPosition = new Vector2(0f, -100f + drop);
+            if (_eventTimer <= 0f) _eventRoot.SetActive(false);
+        }
+
+        // ---------------------------------------------------------------- player list
+        private void RefreshPlayerList(RTSMatchManager mgr, int myTeam)
+        {
+            _scoreRefresh -= Time.unscaledDeltaTime;
+            if (_scoreRefresh > 0f) return;
+            _scoreRefresh = 0.25f;
+
+            bool spectator = myTeam < 0;
+            float rowH = spectator ? 44f : 30f;
+            int leader = mgr.EvaluateLeaderId();
+            bool scoutPhase = mgr.CurrentPhase == ClimatePhase.ScoutSetup;
+
+            int sideMask = 0, activeCount = 0;
+            for (int t = 0; t < 4 && t < mgr.PlayersNet.Count; t++)
+                if (mgr.IsSlotActive(t)) { sideMask |= 1 << TeamRelations.Side(t); activeCount++; }
+            int sideCount = 0;
+            for (int b2 = 0; b2 < 4; b2++) if ((sideMask & (1 << b2)) != 0) sideCount++;
+            bool alliances = sideCount < activeCount;
+
+            int shown = 0;
+            for (int i = 0; i < 4; i++)
+            {
+                ScoreRow r = _scoreRows[i];
+                bool active = i < mgr.PlayersNet.Count && mgr.IsSlotActive(i);
+                if (r.Root.activeSelf != active) r.Root.SetActive(active);
+                if (!active) continue;
+                RectTransform rrt = (RectTransform)r.Root.transform;
+                rrt.anchoredPosition = new Vector2(10f, -30f - shown * rowH);
+                rrt.sizeDelta = new Vector2(340f, rowH - 2f);
+                r.Stripe.rectTransform.sizeDelta = new Vector2(5f, rowH - 8f);
+                shown++;
+
+                NetPlayerEconomyState p = mgr.PlayersNet[i];
+                string side = alliances ? $" <color=#A8A296>[{TeamRelations.Side(i) + 1}]</color>" : "";
+                string me = i == myTeam ? " <color=#9BE38A>(sen)</color>" : "";
+                string crown = !p.IsEliminated && i == leader && !scoutPhase ? " <color=#FFD36A>· LİDER</color>" : "";
+                Color nc = Color.Lerp(RTSTeamColors.GetColor(i), Color.white, 0.35f);
+                r.Name.text = $"<color=#{ColorUtility.ToHtmlStringRGB(nc)}>{TeamDisplayName(mgr, i)}</color>{me}{side}{crown}";
+
+                if (p.IsEliminated)
+                {
+                    r.Stats.text = "<color=#FF6A4C>ELENDİ</color>";
+                    r.Intent.text = "";
+                    continue;
+                }
+                int army = 0, zones = 0;
+                for (int u = 0; u < NetworkUnit.AllUnits.Count; u++)
+                {
+                    NetworkUnit unit = NetworkUnit.AllUnits[u];
+                    if (unit != null && unit.IsSpawned && unit.OwnerTeamId.Value == i && !unit.IsScout.Value) army++;
+                }
+                for (int n = 0; n < NetworkResourceNode.AllNodes.Count; n++)
+                {
+                    NetworkResourceNode node = NetworkResourceNode.AllNodes[n];
+                    if (node != null && node.IsSpawned && node.OwnerPlayerId.Value == i) zones++;
+                }
+                string starving = p.IsStarving ? " <color=#FF5A3C>AÇ</color>" : "";
+                r.Stats.text = $"<color=#A8A296>Ordu</color> <color=#E8D8B0>{army}</color>   <color=#A8A296>Bölge</color> <color=#9FD3FF>{zones}</color>{starving}";
+                r.Intent.text = spectator ? (p.IsAI ? "► " + IntentTr((AIActionIntent)p.IntentCode) : "Oyuncu") : "";
+            }
+            _scoreRect.sizeDelta = new Vector2(360f, 36f + shown * rowH);
+        }
+
+        // ---------------------------------------------------------------- command cluster
+        private void RefreshCommandCluster(RTSMatchManager mgr, int myTeam, bool isPlayer)
+        {
+            if (_cmdRoot.activeSelf != isPlayer)
+            {
+                _cmdRoot.SetActive(isPlayer);
+                if (!isPlayer) SetPage(CmdPage.None);
+            }
+            if (!isPlayer || RTSPlayerController.Instance == null)
+            {
+                if (_tooltipPanel.activeSelf) _tooltipPanel.SetActive(false);
+                return;
+            }
+
+            RTSPlayerController pc = RTSPlayerController.Instance;
+            NetPlayerEconomyState ps = mgr.PlayersNet[myTeam];
+
+            if (_page != CmdPage.None)
+            {
+                for (int i = 0; i < _slots.Count; i++)
+                {
+                    CmdSlot s = _slots[i];
+                    if (!s.Root.activeInHierarchy) continue;
+                    EvaluateDeckActionDisplay(mgr, myTeam, ps, pc.CurrentMode, s.Action, out string sub, out Color state);
+                    s.Cost.text = sub;
+                    bool locked = Near(state, 0.20f, 0.14f, 0.15f);                                      // can't afford / missing requirement
+                    bool active = Near(state, 0.24f, 0.54f, 0.36f) || Near(state, 0.14f, 0.38f, 0.24f); // placing now / upgrade owned
+                    s.Frame.color = active ? new Color(0.62f, 1f, 0.66f) : locked ? new Color(0.62f, 0.5f, 0.5f) : Color.white;
+                    s.Icon.color = locked ? new Color(0.62f, 0.58f, 0.56f, 0.85f) : Color.white;
+                    s.Badge.text = "";
+                }
+                if (_page == CmdPage.Units) RefreshProduction(mgr, myTeam);
+            }
+
+            RefreshHoverTooltip(mgr, myTeam, ps);
+        }
+
+        private void RefreshProduction(RTSMatchManager mgr, int myTeam)
+        {
+            int row = 0;
+            int[] queuedByRole = new int[3];
+            for (int b = 0; b < NetworkBuilding.AllBuildings.Count && row < 2; b++)
+            {
+                NetworkBuilding bld = NetworkBuilding.AllBuildings[b];
+                if (bld == null || !bld.IsSpawned || bld.OwnerTeamId.Value != myTeam || bld.CraftQueueCount.Value <= 0) continue;
+                ProdRow pr = _prodRows[row++];
+                if (!pr.Root.activeSelf) pr.Root.SetActive(true);
+                string where = bld.BType == BuildingType.WarCamp ? "Savaş Kampı" : "Ana Kamp";
+                string what = bld.CraftingRole.Value >= 0 ? BattleFeedUI.UnitName(bld.CraftingRole.Value, false) : "...";
+                int more = bld.CraftQueueCount.Value - 1;
+                pr.Label.text = $"<b>{what}</b> <color=#A8A296>· {where}</color>{(more > 0 ? $"  <color=#FFD36A>+{more} sırada</color>" : "")}";
+                pr.Fill.sizeDelta = new Vector2(240f * Mathf.Clamp01(bld.CraftProgress.Value), 0f);
+                int role = bld.CraftingRole.Value;
+                if (role >= 0 && role < 3) queuedByRole[role] += bld.CraftQueueCount.Value;
+            }
+            for (int i = row; i < 2; i++) if (_prodRows[i].Root.activeSelf) _prodRows[i].Root.SetActive(false);
+            if (_prodEmpty.gameObject.activeSelf != (row == 0)) _prodEmpty.gameObject.SetActive(row == 0);
+            for (int r = 0; r < 3; r++)
+                if (_slotByAction.TryGetValue(r, out CmdSlot s) && queuedByRole[r] > 0) s.Badge.text = $"×{queuedByRole[r]}";
+        }
+
+        private void RefreshHoverTooltip(RTSMatchManager mgr, int teamId, NetPlayerEconomyState ps)
+        {
+            int idx = _hoveredActionIdx;
+            bool show = idx >= 0;
+            if (_tooltipPanel.activeSelf != show) _tooltipPanel.SetActive(show);
+            if (!show) return;
+
+            if (idx == 100 || idx == 101 || idx == 102)
+            {
+                _tooltipTitleText.text = idx == 101 ? "BİRLİK ÜRET  —  Kısayol: [U]" : idx == 102 ? "İNŞA ET  —  Kısayol: [H]" : "GELİŞTİRMELER";
+                _tooltipCostText.text = idx == 101 ? "Kalkanlı [Z] · Okçu [X] · Akıncı [C]"
+                                      : idx == 102 ? "Çadır [Q] · Kaynak Kampı [E] · Savaş Kampı [T] · Ocak [G] · Gözcü Kulesi [Y]"
+                                      : "Kalkan Duvarı+ · Tepe Oku+ · Meşale+";
+                _tooltipDescText.text = idx == 101 ? "Ana Kamp'ta (ve Savaş Kampı varsa orada da) asker yetiştirir. Maliyet ve nüfus yeterliyse sıraya girer."
+                                      : idx == 102 ? "Bina menüsünü açar. Bir binaya tıkla, sonra haritada yer seç (sağ tık / ESC iptal)."
+                                      : "Savaş Kampı kurduktan sonra açılan kalıcı ordu geliştirmeleri.";
+                _tooltipReqText.text = "<color=#A8A296>Tıkla: menüyü aç / kapat</color>";
+                return;
+            }
+            FillActionTooltip(mgr, teamId, ps, idx);
+        }
+
+        private void FillActionTooltip(RTSMatchManager mgr, int teamId, NetPlayerEconomyState ps, int idx)
+        {
+            SimBalanceConfig cfg = mgr.Config;
+            string title = "";
+            string costLine = "";
+            string desc = "";
+            string reqLine = "";
+            bool isOk = true;
+
+            switch (idx)
+            {
+                case 0:
+                {
+                    isOk = mgr.CanQueueUnitDetailed(teamId, UnitType.Vanguard, out ResourceBundle c, out string fail);
+                    title = "KALKANLI (Ön Hat Piyadesi)  —  Kısayol: [Z]";
+                    costLine = $"Maliyet: 55 Erzak, 25 Odun, 15 Altın   •   Nüfus: 1.0   •   Can: 165 HP   •   Süre: {cfg.VanguardTrainTime:F1} sn";
+                    desc = "Ağır kalkanlı ön hat savaşçısı. Kaynak bölgelerini 1.6x EN HIZLI ele geçirir, yan yana durduğunda Kalkan Duvarı açar (-%24 ön hasar) ve Akıncıları ezer (2.15x).";
+                    reqLine = isOk ? "<color=#7EE88A>✓ Üretime Hazır — Tıkla veya [Z]'ye bas</color>" : $"<color=#FF6858>! {fail}</color>";
+                    break;
+                }
+                case 1:
+                {
+                    isOk = mgr.CanQueueUnitDetailed(teamId, UnitType.Ranger, out ResourceBundle c, out string fail);
+                    title = "OKÇU (Menzilli Nişancı)  —  Kısayol: [X]";
+                    costLine = $"Maliyet: 40 Erzak, 30 Odun, 20 Altın   •   Nüfus: 1.0   •   Can: 86 HP   •   Menzil: 17.5m (+4.5m Tepe)";
+                    desc = "Arka hat okçusu. Yüksek platolardan vadi ve kuru nehir geçişlerine +%32 pusu hasarı ve +4.5m menzil kazanır. Kalkanlıları eritir (1.65x); korumasızsa Akıncılara yem olur.";
+                    reqLine = isOk ? "<color=#7EE88A>✓ Üretime Hazır — Tıkla veya [X]'e bas</color>" : $"<color=#FF6858>! {fail}</color>";
+                    break;
+                }
+                case 2:
+                {
+                    isOk = mgr.CanQueueUnitDetailed(teamId, UnitType.Raider, out ResourceBundle c, out string fail);
+                    title = "AKINCI (Hızlı Süvari & Kuşatmacı)  —  Kısayol: [C]";
+                    costLine = $"Maliyet: 35 Erzak, 15 Odun, 42 Altın   •   Nüfus: 1.25   •   Can: 104 HP   •   Hız: Çok Yüksek";
+                    desc = "Kanatlardan sızan hızlı atlı. Korumasız Okçuları biçer (2.25x) ve Binalara 2.15x (göç halindeki Kervanlara ekstra 1.55x!) yıkıcı hasar verir.";
+                    reqLine = isOk ? "<color=#7EE88A>✓ Üretime Hazır — Tıkla veya [C]'ye bas</color>" : $"<color=#FF6858>! {fail}</color>";
+                    break;
+                }
+                case 3:
+                {
+                    isOk = mgr.CanConstructBuildingDetailed(teamId, BuildingType.NomadYurt, out _, out string fail);
+                    title = "ÇADIR / EV (Göçebe Konut)  —  Kısayol: [Q]";
+                    costLine = "Maliyet: 35 Odun   •   Dayanıklılık: 380 HP   •   Göçebe (Ana Kampla Birlikte Taşınır)";
+                    desc = "Maksimum Nüfus Sınırını +5 artırır (en fazla 36) ve ordunun Erzak bakım tüketimini %2.5 azaltır. Ana Kamp göç ettiğinde kervan olup peşinden gelir!";
+                    reqLine = isOk ? "<color=#7EE88A>✓ Kurmaya Hazır — Tıkla ve haritada kuru bir zemin seç</color>" : $"<color=#FF6858>! {fail}</color>";
+                    break;
+                }
+                case 4:
+                {
+                    isOk = mgr.CanConstructBuildingDetailed(teamId, BuildingType.ResourceOutpost, out _, out string fail);
+                    title = "KAYNAK KAMPI (İşçisiz Otomatik Üretim)  —  Kısayol: [E]";
+                    costLine = "Maliyet: 40 Odun, 10 Altın   •   Sabit Yapı (Sel Öncesi [V] ile %50 İadeli Sökülebilir)";
+                    desc = "Askerlerinle ele geçirdiğin (senin rengine dönen) Erzak, Odun veya Altın/Kömür noktasının üzerine kurulur ve işçiye gerek kalmadan sürekli otomatik gelir üretir!";
+                    reqLine = isOk ? "<color=#7EE88A>✓ Kurmaya Hazır — Tıkla ve ele geçirdiğin kaynak noktasına yerleştir</color>" : $"<color=#FF6858>! {fail}</color>";
+                    break;
+                }
+                case 5:
+                {
+                    isOk = mgr.CanConstructBuildingDetailed(teamId, BuildingType.WarCamp, out _, out string fail);
+                    title = "SAVAŞ KAMPI (İkinci Kışla & Terfi Merkezi)  —  Kısayol: [T]";
+                    costLine = "Maliyet: 20 Erzak, 65 Odun, 25 Altın   •   Can: 750 HP   •   En Fazla 2 Adet (Göçebe)";
+                    desc = "İkinci paralel asker üretim kuyruğu açar (ordunu 2x hızlı büyütür) VE Kalkan Duvarı+, Tepe Oku+, Meşale+ kalıcı ordu geliştirmelerinin kilidini açar!";
+                    reqLine = isOk ? "<color=#7EE88A>✓ Kurmaya Hazır — Tıkla ve üssünün yakınına yerleştir</color>" : $"<color=#FF6858>! {fail}</color>";
+                    break;
+                }
+                case 6:
+                {
+                    isOk = mgr.CanConstructBuildingDetailed(teamId, BuildingType.Hearth, out _, out string fail);
+                    title = "OCAK (Kış Isısı & Asker Şifa Alanı)  —  Kısayol: [G]";
+                    costLine = "Maliyet: 45 Odun, 20 Altın   •   Can: 460 HP   •   Etki Çapı: 22m (Sabit Yapı)";
+                    desc = "22m çevresindeki dost askerleri saniyede +4.5 HP iyileştirir ve Kış & Don krizinde yakındaki Kaynak Kamplarının -%50 donma cezasını tamamen engeller!";
+                    reqLine = isOk ? "<color=#7EE88A>✓ Kurmaya Hazır — Kaynakların veya savunma hattının yanına kur</color>" : $"<color=#FF6858>! {fail}</color>";
+                    break;
+                }
+                case 7:
+                {
+                    isOk = mgr.CanConstructBuildingDetailed(teamId, BuildingType.Watchtower, out _, out string fail);
+                    title = "GÖZCÜ KULESİ (Savunma Kulesi)  —  Kısayol: [Y]";
+                    costLine = "Maliyet: 45 Odun, 10 Altın   •   Can: 520 HP   •   Hasar: 17 Ok / sn (Menzil: 24m)";
+                    desc = "Dar taş köprüleri, dağ geçidi ağızlarını ve üs kanatlarını otomatik ok atışlarıyla savunur. Sel sularında batar; yüksek platolara kurmak güvenlidir.";
+                    reqLine = isOk ? "<color=#7EE88A>✓ Kurmaya Hazır — Köprü veya üs girişine yerleştir</color>" : $"<color=#FF6858>! {fail}</color>";
+                    break;
+                }
+                case 8:
+                    title = "GÖÇEBE KAMP TAŞIMA (Kervan Göçü)  —  Kısayol: [R]";
+                    costLine = "Maliyet: ÜCRETSİZ   •   Ana Kamp + Tüm Çadırlar + Savaş Kampları Birlikte Taşınır!";
+                    desc = "Sel dalgası yaklaşırken alçak kıyılardan Yüksek Platolara veya Merkez Taç Kalesi'ne taşınmanı sağlar. Göç sırasında kervanlar Akıncı baskınlarına karşı savunmasızdır!";
+                    reqLine = "<color=#7EE88A>✓ Hazır — Tıkla ve taşınmak istediğin yüksek/güvenli bölgeyi seç</color>";
+                    break;
+                case 9:
+                    title = "ALÇAK KAYNAK KAMPLARINI SÖK  —  Kısayol: [V]";
+                    costLine = "İade: +%50 Odun ve Altın (20 Odun + 5 Altın / kamp)";
+                    desc = "45 sn Sel Erken Uyarısı çaldığında sular altında kalacak kıyı ve vadi Kaynak Kamplarını yıkılmadan önce sökerek kaynaklarının yarısını kurtarır!";
+                    reqLine = "<color=#FFE27A>Tıkla veya [V]'ye bas: Yüksek Plato altındaki tüm kaynak kamplarını anında söker</color>";
+                    break;
+                case 10:
+                case 11:
+                case 12:
+                {
+                    LineUpgradeFlags flag = idx == 10 ? LineUpgradeFlags.ShieldwallBrace
+                                          : idx == 11 ? LineUpgradeFlags.HighGroundVolley
+                                          : LineUpgradeFlags.TorchRaid;
+                    bool unlocked = ((LineUpgradeFlags)ps.UpgradesMask & flag) != 0;
+                    isOk = mgr.CanUnlockUpgradeDetailed(teamId, flag, out _, out string fail);
+
+                    if (idx == 10)
+                    {
+                        title = "KALKAN DUVARI DESTEĞİ (Kalıcı Terfi)";
+                        desc = "Kalkanlıların Kalkan Duvarı hasar azaltmasını %24'ten %38'e çıkarır ve yakın dövüş hasarlarını +%22 artırır.";
+                    }
+                    else if (idx == 11)
+                    {
+                        title = "TEPE YAYLIMI (Kalıcı Terfi)";
+                        desc = "Tüm Okçuların yaylım ateşi hasarını kalıcı olarak +%18 artırır; yüksek plato ve köprü savunmalarını ölümcül yapar.";
+                    }
+                    else
+                    {
+                        title = "MEŞALE BASKINI (Kalıcı Terfi)";
+                        desc = "Akıncıların hareket hızını +%15 ve düşman binalarına/kervanlarına verdikleri kuşatma hasarını +%30 artırır.";
+                    }
+                    costLine = "Maliyet: 35 Erzak, 35 Odun, 80 Altın   •   Gereksinim: Savaş Kampı";
+                    reqLine = unlocked ? "<color=#7EE88A>✓ Bu geliştirme zaten aktif!</color>"
+                            : isOk ? "<color=#7EE88A>✓ Araştırmaya Hazır — Anında açmak için tıkla</color>"
+                            : $"<color=#FF6858>! {fail}</color>";
+                    break;
+                }
+            }
+
+            _tooltipTitleText.text = title;
+            _tooltipCostText.text = costLine;
+            _tooltipDescText.text = desc;
+            _tooltipReqText.text = reqLine;
+        }
+
+        private static bool Near(Color c, float r, float g, float b)
+        {
+            return Mathf.Abs(c.r - r) < 0.005f && Mathf.Abs(c.g - g) < 0.005f && Mathf.Abs(c.b - b) < 0.005f;
+        }
+
+        // ---------------------------------------------------------------- selection bar
+        private void RefreshSelectionBar(bool isPlayer)
+        {
+            RTSPlayerController pc = RTSPlayerController.Instance;
+            bool anyGroup = false;
+            if (isPlayer && pc != null)
+                for (int g = 0; g < 6; g++) if (pc.GetControlGroupCount(g + 1) > 0) { anyGroup = true; break; }
+            bool show = isPlayer && pc != null && (pc.SelectedUnits.Count > 0 || pc.CurrentMode != PlacementCommandMode.None || anyGroup);
+            if (_selBar.activeSelf != show) _selBar.SetActive(show);
+            if (!show) return;
+
+            for (int g = 0; g < 6; g++)
+            {
+                int cnt = pc.GetControlGroupCount(g + 1);
+                _groupPillTexts[g].text = cnt > 0 ? $"{g + 1}·{cnt}" : $"{g + 1}";
+                _groupPillBgs[g].color = cnt > 0 ? new Color(0.42f, 0.56f, 0.72f) : new Color(0.26f, 0.29f, 0.34f);
+            }
+
+            if (pc.CurrentMode != PlacementCommandMode.None)
+            {
+                _selText.text = $"<color=#FFE27A><b>YERLEŞTİR: {FormatPlacementModeTr(pc.CurrentMode)}</b></color>  <color=#A8A296>— haritaya sol tık · iptal: sağ tık / ESC</color>";
+                return;
+            }
+            if (pc.SelectedUnits.Count == 0)
+            {
+                _selText.text = "<color=#A8A296>Seçim yok — sol tık veya kutu çizerek asker seç.</color>";
+                return;
+            }
+            int sv = 0, sr = 0, sa = 0, sc = 0;
+            for (int i = 0; i < pc.SelectedUnits.Count; i++)
+            {
+                NetworkUnit u = pc.SelectedUnits[i];
+                if (u == null) continue;
+                if (u.IsScout.Value) sc++;
+                else if (u.Role == UnitType.Vanguard) sv++;
+                else if (u.Role == UnitType.Ranger) sr++;
+                else sa++;
+            }
+            _selText.text =
+                $"<b>SEÇİLİ {pc.SelectedUnits.Count}</b>   <color=#FF9A5C>{sv} Kalkanlı</color>   <color=#9BE38A>{sr} Okçu</color>   <color=#FFD36A>{sa} Akıncı</color>" +
+                (sc > 0 ? $"   <color=#8FD3FF>{sc} Keşifçi</color>" : "") +
+                "   <color=#A8A296>· sağ tık: yürü / saldır</color>";
+        }
+
+        // ---------------------------------------------------------------- tutorial
+        private int CountMyUnits(int team)
+        {
+            int n = 0;
+            for (int u = 0; u < NetworkUnit.AllUnits.Count; u++)
+            {
+                NetworkUnit unit = NetworkUnit.AllUnits[u];
+                if (unit != null && unit.IsSpawned && unit.OwnerTeamId.Value == team && !unit.IsScout.Value) n++;
+            }
+            return n;
+        }
+
+        private int MyQueuedUnits(int team)
+        {
+            int q = 0;
+            for (int b = 0; b < NetworkBuilding.AllBuildings.Count; b++)
+            {
+                NetworkBuilding bld = NetworkBuilding.AllBuildings[b];
+                if (bld != null && bld.IsSpawned && bld.OwnerTeamId.Value == team) q += bld.CraftQueueCount.Value;
+            }
+            return q;
+        }
+
+        private void SetTutorialStep(int step)
+        {
+            _tutStep = step;
+            if (step == 3) _tutDoneTimer = 10f;
+        }
+
+        private void RefreshTutorial(RTSMatchManager mgr, int myTeam, bool isPlayer)
+        {
+            bool eligible = isPlayer && MatchLaunchConfig.Mode != LaunchMode.WatchAI;
+            if (!eligible || _tutStep >= 99)
+            {
+                if (_tutRoot.activeSelf) _tutRoot.SetActive(false);
+                if (_tutArrow.gameObject.activeSelf) _tutArrow.gameObject.SetActive(false);
+                if (_tutGlow.gameObject.activeSelf) _tutGlow.gameObject.SetActive(false);
+                return;
+            }
+
+            int units = CountMyUnits(myTeam);
+            if (_tutStep < 0)
+            {
+                _tutStep = 0;
+                _tutMinUnits = units;
+            }
+            if (units < _tutMinUnits) _tutMinUnits = units;
+            bool trained = units > _tutMinUnits;
+            int queued = MyQueuedUnits(myTeam);
+
+            // advance
+            if (_tutStep < 3 && trained) SetTutorialStep(3);
+            else if (_tutStep <= 1 && queued > 0) SetTutorialStep(2);
+            else if (_tutStep == 0 && _page == CmdPage.Units) SetTutorialStep(1);
+            else if (_tutStep == 1 && _page != CmdPage.Units) SetTutorialStep(0);
+
+            Vector2 target = Vector2.zero;
+            bool hasTarget = true;
+            bool arrowFromLeft = false;
+            float glowSize = 160f;
+            switch (_tutStep)
+            {
+                case 0:
+                    _tutText.text = "<b>İlk askerini yetiştir!</b>\nSol alttaki <color=#FFD36A><b>BİRLİK</b></color> düğmesine tıkla (veya <b>U</b>).\n<color=#A8A296>Askerler bölge alır, kampını korur ve rakibe saldırır.</color>";
+                    target = new Vector2(86f, 100f);
+                    break;
+                case 1:
+                {
+                    bool ok = mgr.CanQueueUnitDetailed(myTeam, UnitType.Vanguard, out ResourceBundle cost, out string fail);
+                    _tutText.text = "<b>Kalkanlı</b>'ya tıkla (veya <b>Z</b>) — ön hat piyadesi.\n" +
+                                    $"Maliyet: {FormatColoredBundleShort(mgr.PlayersNet[myTeam], cost)}  <color=#A8A296>(E: Erzak, O: Odun, A: Altın)</color>\n" +
+                                    (ok ? "<color=#9BE38A>Kaynağın yeterli — Ana Kamp'ta eğitim başlar.</color>" : $"<color=#FF8A6A>Şu an olmuyor: {fail}</color>");
+                    target = new Vector2(290f + 18f + 45f, 14f + 176f - 38f - 45f);
+                    glowSize = 118f;
+                    arrowFromLeft = true;
+                    break;
+                }
+                case 2:
+                {
+                    float prog = 0f;
+                    for (int b = 0; b < NetworkBuilding.AllBuildings.Count; b++)
+                    {
+                        NetworkBuilding bld = NetworkBuilding.AllBuildings[b];
+                        if (bld != null && bld.IsSpawned && bld.OwnerTeamId.Value == myTeam && bld.CraftQueueCount.Value > 0)
+                            prog = Mathf.Max(prog, bld.CraftProgress.Value);
+                    }
+                    _tutText.text = $"<b>Eğitim sürüyor…  %{prog * 100f:F0}</b>\nAsker Ana Kamp'ın yanında belirecek. Sağdaki <b>ÜRETİM SIRASI</b> ilerlemeyi gösterir.\n<color=#A8A296>Bu arada üstteki kaynaklara bak: +X/dk ne kadar gelir geldiğini gösterir.</color>";
+                    hasTarget = _page == CmdPage.Units;
+                    target = new Vector2(290f + 342f + 120f, 14f + 176f - 70f);
+                    glowSize = 0f;
+                    break;
+                }
+                default:
+                    _tutText.text = "<b><color=#9BE38A>İlk askerin hazır!</color></b>\nSol tıkla seç, <b>sağ tıkla</b> yürüt. Bir kaynak noktasında bekleterek <b>bölgeyi ele geçir</b>, sonra <b>İNŞA → Kaynak Kampı</b> kur.";
+                    hasTarget = false;
+                    _tutDoneTimer -= Time.unscaledDeltaTime;
+                    if (_tutDoneTimer <= 0f) SetTutorialStep(99);
+                    break;
+            }
+
+            bool tipOpen = _tooltipPanel.activeSelf;
+            if (_tutRoot.activeSelf == tipOpen) _tutRoot.SetActive(!tipOpen);
+            bool showArrow = hasTarget && !IsPauseMenuOpen;
+            if (_tutArrow.gameObject.activeSelf != showArrow) _tutArrow.gameObject.SetActive(showArrow);
+            bool showGlow = showArrow && glowSize > 0f;
+            if (_tutGlow.gameObject.activeSelf != showGlow) _tutGlow.gameObject.SetActive(showGlow);
+            if (showArrow)
+            {
+                float bob = Mathf.Sin(Time.unscaledTime * 5f) * 7f;
+                float half = glowSize > 0f ? glowSize * 0.5f : 20f;
+                // above the target, or (for slots inside the command card) from the left so the title stays readable
+                _tutArrow.localEulerAngles = new Vector3(0f, 0f, arrowFromLeft ? 90f : 0f);
+                _tutArrow.anchoredPosition = arrowFromLeft ? target + new Vector2(-(half + 22f + bob), 0f)
+                                                           : target + new Vector2(0f, half + 22f + bob);
+                _tutArrow.SetAsLastSibling();
+            }
+            if (showGlow)
+            {
+                float pulse = 1f + 0.08f * Mathf.Sin(Time.unscaledTime * 6f);
+                _tutGlow.anchoredPosition = target;
+                _tutGlow.sizeDelta = new Vector2(glowSize, glowSize) * pulse;
+                Image gi = _tutGlow.GetComponent<Image>();
+                gi.color = new Color(1f, 1f, 1f, 0.65f + 0.35f * Mathf.Sin(Time.unscaledTime * 6f));
             }
         }
 
-        private float _cardRefreshTimer;
+        // ---------------------------------------------------------------- victory
+        private void RefreshVictory(RTSMatchManager mgr)
+        {
+            NetClimateState c = mgr.ClimateNet.Value;
+            if (c.WinnerPlayerId < 0)
+            {
+                if (_victoryBanner.activeSelf) _victoryBanner.SetActive(false);
+                return;
+            }
+            if (!_victoryBanner.activeSelf) _victoryBanner.SetActive(true);
+            int winSide = TeamRelations.Side(c.WinnerPlayerId);
+            string members = "";
+            int memberCount = 0;
+            for (int t = 0; t < mgr.PlayersNet.Count; t++)
+            {
+                if (!mgr.IsSlotActive(t) || TeamRelations.Side(t) != winSide) continue;
+                if (members.Length > 0) members += "  +  ";
+                Color mc = Color.Lerp(RTSTeamColors.GetColor(t), Color.white, 0.2f);
+                members += $"<color=#{ColorUtility.ToHtmlStringRGB(mc)}>{TeamDisplayName(mgr, t)}</color>";
+                memberCount++;
+            }
+            int me = mgr.GetLocalPlayerTeamId();
+            string verdict = me < 0 ? "" : (TeamRelations.AreAllies(me, c.WinnerPlayerId) ? "<color=#9BE38A>ZAFER</color>\n" : "<color=#FF6A4C>YENİLGİ</color>\n");
+            _victoryText.font = UISkin.PickFont(StripTags(members) + "ZAFERYENİLGİ", true);
+            _victoryText.text = memberCount > 1
+                ? $"{verdict}<size=24>{TeamRelations.SideName(winSide).ToUpper()} ADAYI FETHETTİ</size>\n<size=18>{members}</size>"
+                : $"{verdict}<size=24>{members} ADAYI FETHETTİ</size>";
+        }
+
+        // =====================================================================
+        // SHARED HELPERS (economy, names, tooltips, actions)
+        // =====================================================================
+
+        private static string TeamDisplayName(RTSMatchManager mgr, int team)
+        {
+            if (mgr.LobbySlots != null && team >= 0 && team < mgr.LobbySlots.Count)
+            {
+                NetLobbySlot s = mgr.LobbySlots[team];
+                if (s.Kind == (int)LobbySlotKind.Human) return $"T{team + 1} {s.Name}";
+            }
+            AIArchetype arch = team >= 0 && team < mgr.PlayersNet.Count ? (AIArchetype)mgr.PlayersNet[team].Archetype : AIArchetype.Warlord;
+            return $"T{team + 1} Bot · {ArchetypeTr(arch)}";
+        }
+
+        private struct EcoBreakdown
+        {
+            public bool Active;
+            public float ThF, ThT, ThG;
+            public bool Underdog;
+            public float OutF, OutT, OutG;
+            public int NF, NT, NG;
+            public float Upkeep, HearthBurn, LeaderTax;
+            public float Supply;
+            public int Cap, Yurts, Zones, Hearths;
+            public float UpkeepMult, Bracket;
+            public float NetF => ThF + OutF - Upkeep - LeaderTax * 0.6f;
+            public float NetT => ThT + OutT;
+            public float NetG => ThG + OutG - HearthBurn - LeaderTax * 0.6f;
+        }
+
+        private void CycleFollow(int dir)
+        {
+            RTSMatchManager mgr = RTSMatchManager.Instance;
+            if (mgr == null) return;
+            int start = _followTeam < 0 ? 0 : _followTeam;
+            for (int step = 1; step <= 4; step++)
+            {
+                int t = ((start + dir * step) % 4 + 4) % 4;
+                if (mgr.IsSlotActive(t)) { _followTeam = t; break; }
+            }
+            NetworkBuilding th = RTSPlayerController.FindTeamTownHall(_followTeam);
+            if (th != null && RTSCameraController.Instance != null) RTSCameraController.Instance.FocusWorldPoint(th.transform.position);
+            _topRefresh = 0f;
+        }
+
+        private EcoBreakdown ComputeBreakdown(RTSMatchManager mgr, int team)
+        {
+            EcoBreakdown e = new EcoBreakdown();
+            if (team < 0 || team >= mgr.PlayersNet.Count) return e;
+            NetPlayerEconomyState ps = mgr.PlayersNet[team];
+            SimBalanceConfig cfg = mgr.Config;
+            e.Active = !ps.IsEliminated;
+            e.Cap = ps.SupplyCap;
+            e.Supply = ps.CurrentSupply;
+            e.UpkeepMult = ps.UpkeepMultiplier;
+            if (!e.Active) return e;
+
+            NetworkBuilding th = RTSPlayerController.FindTeamTownHall(team);
+            for (int b = 0; b < NetworkBuilding.AllBuildings.Count; b++)
+            {
+                NetworkBuilding bld = NetworkBuilding.AllBuildings[b];
+                if (bld == null || !bld.IsSpawned || bld.OwnerTeamId.Value != team) continue;
+                if (bld.BType == BuildingType.NomadYurt && bld.CurrentTHState == TownHallState.Deployed) e.Yurts++;
+                else if (bld.BType == BuildingType.Hearth) e.Hearths++;
+            }
+            bool scout = mgr.CurrentPhase == ClimatePhase.ScoutSetup;
+            e.Underdog = mgr.IsTeamUnderdog(team);
+            if (!scout && th != null && th.CurrentTHState == TownHallState.Deployed)
+            {
+                float scav = e.Underdog ? 1.35f : 1f;
+                e.ThF = 1.6f * scav; e.ThT = 1.5f * scav; e.ThG = 1.35f * scav;
+            }
+
+            int centerNodes = 0;
+            for (int n = 0; n < NetworkResourceNode.AllNodes.Count; n++)
+            {
+                NetworkResourceNode node = NetworkResourceNode.AllNodes[n];
+                if (node == null || !node.IsSpawned || node.OwnerPlayerId.Value != team) continue;
+                e.Zones++;
+                if (!node.HasOutpost.Value || node.IsSubmerged()) continue;
+                if (node.IsSpecialContestNode.Value) centerNodes++;
+                float rate = scout ? 0f : mgr.ComputeNodeClimateMultiplier(team, node) * node.YieldMultiplier.Value;
+                if (node.Type == ResourceType.Food) { e.NF++; e.OutF += cfg.BaseFoodYield * rate; }
+                else if (node.Type == ResourceType.Timber) { e.NT++; e.OutT += cfg.BaseTimberYield * rate; }
+                else { e.NG++; e.OutG += cfg.BaseGoldCoalYield * rate; }
+            }
+
+            if (!scout)
+            {
+                float yurtRelief = Mathf.Max(0.85f, 1.0f - e.Yurts * 0.025f);
+                e.Upkeep = ps.CurrentSupply * cfg.BaseUpkeepPerSupply * ps.UpkeepMultiplier * yurtRelief;
+                if (mgr.CurrentPhase == ClimatePhase.WinterFreeze) e.HearthBurn = e.Hearths * 0.45f;
+                if (centerNodes >= 2 && team == mgr.EvaluateLeaderId()) e.LeaderTax = (centerNodes - 1) * cfg.CenterNodeMaintenancePerSec;
+            }
+            e.Bracket = ps.CurrentSupply <= cfg.Bracket1Supply ? 1f : ps.CurrentSupply <= cfg.Bracket2Supply ? cfg.Bracket2Multiplier : cfg.Bracket3Multiplier;
+            return e;
+        }
+
+        private static string Rate(float perSec)
+        {
+            float perMin = perSec * 60f;
+            if (Mathf.Abs(perMin) < 0.5f) return "<color=#B8B0A0>±0/dk</color>";
+            return perMin >= 0f ? $"<color=#9BE38A>+{perMin:F0}/dk</color>" : $"<color=#FF7A5C>{perMin:F0}/dk</color>";
+        }
+
+        private static string Line(float perSec, string what)
+        {
+            if (Mathf.Abs(perSec) < 0.005f) return "";
+            string v = perSec >= 0f ? $"<color=#9BE38A>+{perSec:F1}/sn</color>" : $"<color=#FF7A5C>−{-perSec:F1}/sn</color>";
+            return $"{v}   {what}\n";
+        }
+
+        private static string ClimateNote(ClimatePhase p, ResourceType r)
+        {
+            switch (p)
+            {
+                case ClimatePhase.Drought:
+                    return r == ResourceType.Food ? "Kuraklık: üs tarlaları ×0.25, VAHA ×2" : r == ResourceType.Timber ? "Kuraklık: odun ×0.65" : "";
+                case ClimatePhase.WinterFreeze:
+                    return r == ResourceType.GoldCoal ? "Kış: KÖMÜR noktaları ×2, diğerleri ×0.5" : "Kış: ×0.5 (Ocak yanındaysa ×0.95)";
+                case ClimatePhase.Flood:
+                    return "Sel: sadece yüksek platolar üretir (×1.45)";
+                case ClimatePhase.FloodRetreat2x:
+                    return "Sel çekildi: alçak vadiler ×2";
+                case ClimatePhase.ScoutSetup:
+                    return "Keşif evresi: henüz üretim yok";
+                default:
+                    return "";
+            }
+        }
+
+        private string BuildResourceTooltip(RTSMatchManager mgr, NetPlayerEconomyState ps, EcoBreakdown e, int res, ClimatePhase phase)
+        {
+            string under = e.Underdog ? " <color=#FFD36A>(geride olana ×1.35)</color>" : "";
+            System.Text.StringBuilder sb = new System.Text.StringBuilder();
+            switch (res)
+            {
+                case 0:
+                    sb.Append($"<size=18><b><color=#FFDB6B>ERZAK</color>  {ps.Food:F0}</b></size>\n<color=#B8B0A0>Asker eğitmek ve orduyu doyurmak için.</color>\n\n");
+                    sb.Append(Line(e.ThF, "Ana Kamp taban üretimi" + under));
+                    sb.Append(Line(e.OutF, $"{e.NF} Erzak kampı  <color=#B8B0A0>{ClimateNote(phase, ResourceType.Food)}</color>"));
+                    sb.Append(Line(-e.Upkeep, $"Ordu bakımı ({e.Supply:F0} nüfus, ×{e.UpkeepMult:F2})"));
+                    sb.Append(Line(-e.LeaderTax * 0.6f, "Lider vergisi (2+ merkez bölge)"));
+                    sb.Append($"\n<b>Net: {Rate(e.NetF)}</b>\n");
+                    sb.Append(ps.IsStarving ? "<color=#FF5A3C><b>AÇLIK! Ordu %22 güç kaybediyor.</b></color>" : "<color=#B8B0A0><i>Erzak 0'a inerse ordu açlıktan zayıflar.</i></color>");
+                    break;
+                case 1:
+                    sb.Append($"<size=18><b><color=#8CE36B>ODUN</color>  {ps.Timber:F0}</b></size>\n<color=#B8B0A0>Bina kurmak için (Çadır, Savaş Kampı, Kule...).</color>\n\n");
+                    sb.Append(Line(e.ThT, "Ana Kamp taban üretimi" + under));
+                    sb.Append(Line(e.OutT, $"{e.NT} Odun kampı  <color=#B8B0A0>{ClimateNote(phase, ResourceType.Timber)}</color>"));
+                    sb.Append($"\n<b>Net: {Rate(e.NetT)}</b>");
+                    break;
+                case 2:
+                    sb.Append($"<size=18><b><color=#FFB32E>ALTIN / KÖMÜR</color>  {ps.GoldCoal:F0}</b></size>\n<color=#B8B0A0>Okçu, Akıncı ve geliştirmeler; kışın ısınma.</color>\n\n");
+                    sb.Append(Line(e.ThG, "Ana Kamp taban üretimi" + under));
+                    sb.Append(Line(e.OutG, $"{e.NG} Altın kampı  <color=#B8B0A0>{ClimateNote(phase, ResourceType.GoldCoal)}</color>"));
+                    sb.Append(Line(-e.HearthBurn, $"{e.Hearths} Ocak yakıtı (kış)"));
+                    sb.Append(Line(-e.LeaderTax * 0.6f, "Lider vergisi (2+ merkez bölge)"));
+                    sb.Append($"\n<b>Net: {Rate(e.NetG)}</b>");
+                    break;
+                default:
+                    sb.Append($"<size=18><b><color=#8FD3FF>NÜFUS</color>  {ps.CurrentSupply:F0} / {ps.SupplyCap}</b></size>\n");
+                    sb.Append("<color=#B8B0A0>Her asker nüfus kullanır (Akıncı daha fazla).</color>\n\n");
+                    sb.Append($"Ana Kamp: {mgr.Config.BaseTownHallSupply}   +   {e.Yurts} Çadır × {mgr.Config.YurtSupplyBonus}\n");
+                    sb.Append($"Bakım çarpanı: <b>×{e.UpkeepMult:F2}</b>  (ordu kademesi ×{e.Bracket:F2})\n");
+                    sb.Append($"Sahip olunan bölge: {e.Zones}  ·  Kaynak kampı: {e.NF + e.NT + e.NG}\n\n");
+                    sb.Append(ps.CurrentSupply + 1f > ps.SupplyCap
+                        ? "<color=#FF7A5C><b>Nüfus dolu → [Q] Çadır kur (+5)</b></color>"
+                        : $"<color=#9BE38A>{ps.SupplyCap - ps.CurrentSupply:F0} birimlik yer var.</color>");
+                    break;
+            }
+            return sb.ToString();
+        }
 
         private static string ArchetypeTr(AIArchetype a)
         {
@@ -645,106 +1767,6 @@ namespace RTS.Gameplay
             }
         }
 
-        private void ComputeTeamIncomePerSec(RTSMatchManager mgr, int teamIdx, out float inF, out float inT, out float inG, out int zones, out int outposts)
-        {
-            inF = 0f; inT = 0f; inG = 0f;
-            zones = 0; outposts = 0;
-            bool scoutPhase = mgr.CurrentPhase == ClimatePhase.ScoutSetup;
-            SimBalanceConfig cfg = mgr.Config;
-            NetworkBuilding th = RTSPlayerController.FindTeamTownHall(teamIdx);
-
-            if (!scoutPhase && th != null && th.CurrentTHState == TownHallState.Deployed)
-            {
-                float scav = mgr.IsTeamUnderdog(teamIdx) ? 1.35f : 1f;
-                inF += 1.6f * scav; inT += 1.5f * scav; inG += 1.35f * scav;
-            }
-
-            for (int n = 0; n < NetworkResourceNode.AllNodes.Count; n++)
-            {
-                NetworkResourceNode node = NetworkResourceNode.AllNodes[n];
-                if (node == null || !node.IsSpawned || node.OwnerPlayerId.Value != teamIdx) continue;
-                zones++;
-                if (!node.HasOutpost.Value) continue;
-                outposts++;
-                if (scoutPhase || node.IsSubmerged()) continue;
-                float mult = mgr.ComputeNodeClimateMultiplier(teamIdx, node) * node.YieldMultiplier.Value;
-                if (node.Type == ResourceType.Food) inF += cfg.BaseFoodYield * mult;
-                else if (node.Type == ResourceType.Timber) inT += cfg.BaseTimberYield * mult;
-                else inG += cfg.BaseGoldCoalYield * mult;
-            }
-        }
-
-        private void RefreshTeamCards()
-        {
-            _cardRefreshTimer -= Time.unscaledDeltaTime;
-            if (_cardRefreshTimer > 0f) return;
-            _cardRefreshTimer = 0.2f;
-
-            RTSMatchManager mgr = RTSMatchManager.Instance;
-            int myTeam = mgr.GetLocalPlayerTeamId();
-            int leader = mgr.EvaluateLeaderId();
-            bool scoutPhase = mgr.CurrentPhase == ClimatePhase.ScoutSetup;
-
-            for (int i = 0; i < 4 && i < mgr.PlayersNet.Count; i++)
-            {
-                NetPlayerEconomyState p = mgr.PlayersNet[i];
-                TeamCardUI ui = _teamCards[i];
-
-                string roleTag = (i == myTeam) ? "SEN" : ArchetypeTr((AIArchetype)p.Archetype);
-                NetworkBuilding th = RTSPlayerController.FindTeamTownHall(i);
-                string thTag = p.IsEliminated ? "ELENDİ"
-                             : th != null ? $"{StateTr(th.CurrentTHState)} {th.Health.Value:F0}HP" : "Kamp yok";
-                string crown = (!p.IsEliminated && i == leader && !scoutPhase) ? "  <color=#FFD36A>★LİDER</color>" : "";
-                ui.HeaderText.text = $"T{i + 1} {roleTag}  •  {thTag}{crown}";
-
-                if (p.IsEliminated)
-                {
-                    ui.StatsText.text = "<color=#FF6A4C>Ana Kamp yıkıldı</color>";
-                    ui.ArmyText.text = "";
-                    ui.IntentText.text = "Oyun dışı";
-                    continue;
-                }
-
-                ComputeTeamIncomePerSec(mgr, i, out float inF, out float inT, out float inG, out int zones, out int outposts);
-
-                string alert = p.IsStarving ? "  <color=#FF5A3C>AÇLIK!</color>" : (p.UpkeepReliefTimer > 0f ? "  <color=#FFD36A>SÜRÜ BONUSU</color>" : "");
-                ui.StatsText.text =
-                    $"<color=#FFDB6B>Erzak</color> {p.Food:F0}<color=#8BE39A>+{inF:F1}</color>  " +
-                    $"<color=#8CE36B>Odun</color> {p.Timber:F0}<color=#8BE39A>+{inT:F1}</color>  " +
-                    $"<color=#FFB32E>Altın</color> {p.GoldCoal:F0}<color=#8BE39A>+{inG:F1}</color><color=#7A8590>/s</color>{alert}";
-
-                int v = 0, r = 0, a = 0;
-                for (int u = 0; u < NetworkUnit.AllUnits.Count; u++)
-                {
-                    NetworkUnit unit = NetworkUnit.AllUnits[u];
-                    if (unit == null || !unit.IsSpawned || unit.OwnerTeamId.Value != i || unit.IsScout.Value) continue;
-                    if (unit.Role == UnitType.Vanguard) v++; else if (unit.Role == UnitType.Ranger) r++; else a++;
-                }
-                ui.ArmyText.text =
-                    $"Ordu <b>{v + r + a}</b> <color=#7A8590>({p.CurrentSupply:F0}/{p.SupplyCap})</color>: " +
-                    $"<color=#FF9A5C>{v} Kalkanlı</color> <color=#9BE38A>{r} Okçu</color> <color=#FFD36A>{a} Akıncı</color>  " +
-                    $"<color=#7A8590>|</color> {zones} bölge, {outposts} kamp";
-
-                string training = "";
-                int queued = 0;
-                for (int b = 0; b < NetworkBuilding.AllBuildings.Count; b++)
-                {
-                    NetworkBuilding bld = NetworkBuilding.AllBuildings[b];
-                    if (bld == null || !bld.IsSpawned || bld.OwnerTeamId.Value != i) continue;
-                    if (bld.CraftQueueCount.Value > 0)
-                    {
-                        queued += bld.CraftQueueCount.Value;
-                        if (training.Length == 0 && bld.CraftingRole.Value >= 0)
-                            training = BattleFeedUI.UnitName(bld.CraftingRole.Value, false);
-                    }
-                }
-                string trainStr = queued > 0 ? $"  <color=#9BE38A>· Üretim: {training}{(queued > 1 ? $" (+{queued - 1})" : "")}</color>" : "";
-                ui.IntentText.text = p.IsAI
-                    ? $"► {IntentTr((AIActionIntent)p.IntentCode)}{trainStr}"
-                    : $"Bakım {p.UpkeepMultiplier:F2}x{trainStr}";
-            }
-        }
-
         private static string FormatColoredBundleShort(NetPlayerEconomyState ps, ResourceBundle c)
         {
             System.Collections.Generic.List<string> parts = new System.Collections.Generic.List<string>(3);
@@ -764,91 +1786,6 @@ namespace RTS.Gameplay
                 parts.Add($"<color={col}>{c.GoldCoal:F0}A</color>");
             }
             return string.Join(" ", parts);
-        }
-
-        private void RefreshHumanDeck()
-        {
-            RTSMatchManager mgr = RTSMatchManager.Instance;
-            int myTeam = mgr.GetLocalPlayerTeamId();
-            bool showDeck = myTeam >= 0 && myTeam < mgr.PlayersNet.Count;
-            if (_humanDeckRoot.activeSelf != showDeck)
-            {
-                _humanDeckRoot.SetActive(showDeck);
-                if (!showDeck && _tooltipPanel != null)
-                    _tooltipPanel.SetActive(false);
-            }
-
-            if (!showDeck || RTSPlayerController.Instance == null) return;
-
-            RTSPlayerController pc = RTSPlayerController.Instance;
-            NetPlayerEconomyState ps = mgr.PlayersNet[myTeam];
-            ComputeTeamIncomePerSec(mgr, myTeam, out float inF, out float inT, out float inG, out int zones, out int outposts);
-
-            float upkeepPerSec = ps.CurrentSupply * mgr.Config.BaseUpkeepPerSupply * ps.UpkeepMultiplier;
-            float netFood = inF - (mgr.CurrentPhase == ClimatePhase.ScoutSetup ? 0f : upkeepPerSec);
-            string netFoodStr = netFood >= 0f ? $"<color=#8BE39A>+{netFood:F1}/s</color>" : $"<color=#FF6858>{netFood:F1}/s</color>";
-
-            bool supplyTight = ps.CurrentSupply + 1.0f > ps.SupplyCap;
-            string supplyCol = supplyTight ? "#FF5C5C" : "#9BE38A";
-            string supplyWarn = supplyTight ? " <color=#FF6858>(DOLU → [Q] Çadır Kur!)</color>" : "";
-            string starveWarn = ps.IsStarving ? "   <color=#FF4C3B>⚠ AÇLIK (-%22 Güç)!</color>" : "";
-
-            _playerEconomyStripText.text =
-                $"<color=#FFDB6B>ERZAK:</color> {ps.Food:F0} ({netFoodStr})    " +
-                $"<color=#8CE36B>ODUN:</color> {ps.Timber:F0} (<color=#8BE39A>+{inT:F1}/s</color>)    " +
-                $"<color=#FFB32E>ALTIN:</color> {ps.GoldCoal:F0} (<color=#8BE39A>+{inG:F1}/s</color>)    " +
-                $"<color=#8FD3FF>NÜFUS:</color> <color={supplyCol}>{ps.CurrentSupply:F0}/{ps.SupplyCap}</color>{supplyWarn}" +
-                $"    <color=#7A8590>Bölge:{zones} Kamp:{outposts}</color>{starveWarn}";
-
-            // Control Group Quick Pills
-            for (int g = 0; g < 6; g++)
-            {
-                int cnt = pc.GetControlGroupCount(g + 1);
-                _groupPillTexts[g].text = cnt > 0 ? $"{g + 1}:{cnt}" : $"{g + 1}";
-                _groupPillBgs[g].color = cnt > 0
-                    ? new Color(0.20f, 0.44f, 0.62f, 1f)
-                    : new Color(0.14f, 0.17f, 0.23f, 0.9f);
-            }
-
-            // Selection / Placement status line
-            if (pc.CurrentMode != PlacementCommandMode.None)
-            {
-                string modeTr = FormatPlacementModeTr(pc.CurrentMode);
-                _modeStatusText.text = $"<color=#FFE27A><b>>>> YERLEŞTİRME MODU: {modeTr} — Haritaya Sol Tıkla (İptal: Sağ Tık / Esc) <<<</b></color>";
-            }
-            else if (pc.SelectedUnits.Count > 0)
-            {
-                int sv = 0, sr = 0, sa = 0, sc = 0;
-                for (int i = 0; i < pc.SelectedUnits.Count; i++)
-                {
-                    NetworkUnit u = pc.SelectedUnits[i];
-                    if (u == null) continue;
-                    if (u.IsScout.Value) sc++;
-                    else if (u.Role == UnitType.Vanguard) sv++;
-                    else if (u.Role == UnitType.Ranger) sr++;
-                    else sa++;
-                }
-                _modeStatusText.text =
-                    $"<b>Seçili ({pc.SelectedUnits.Count}):</b>  <color=#FF9A5C>{sv} Kalkanlı</color>  <color=#9BE38A>{sr} Okçu</color>  <color=#FFD36A>{sa} Akıncı</color>" +
-                    (sc > 0 ? $"  <color=#8FD3FF>{sc} Keşifçi</color>" : "") +
-                    "   |   <color=#9AA7B4>Shift+1..9: Grup Ata  •  Ctrl+Sol Tık: Ekle/Çıkar  •  Çift Tık: Aynı Tür  •  Sağ Tık: Emir</color>";
-            }
-            else
-            {
-                _modeStatusText.text =
-                    "Kutu Çiz veya Sol Tık: Asker Seç   |   <b>Ctrl+Sol Tık</b>: Çoklu Seç   |   <b>Çift Tık</b>: Ekrandaki Aynı Türü Seç   |   <b>Shift+1..9</b>: Hızlı Grup Ata   |   <b>[F]</b> Tüm Ordu";
-            }
-
-            // Update all 13 Command Cards (live affordability + missing tags!)
-            for (int b = 0; b < 13; b++)
-            {
-                EvaluateDeckActionDisplay(mgr, myTeam, ps, pc.CurrentMode, b,
-                    out string subLine, out Color cardCol);
-                _deckCards[b].CostText.text = subLine;
-                _deckCards[b].Bg.color = cardCol;
-            }
-
-            RefreshHoverTooltip(mgr, myTeam, ps);
         }
 
         private static string FormatPlacementModeTr(PlacementCommandMode mode)
@@ -956,151 +1893,6 @@ namespace RTS.Gameplay
             }
         }
 
-        private void RefreshHoverTooltip(RTSMatchManager mgr, int teamId, NetPlayerEconomyState ps)
-        {
-            if (_tooltipPanel == null) return;
-            if (_hoveredActionIdx < 0 || _hoveredActionIdx >= 13)
-            {
-                if (_tooltipPanel.activeSelf)
-                    _tooltipPanel.SetActive(false);
-                return;
-            }
-
-            if (!_tooltipPanel.activeSelf)
-                _tooltipPanel.SetActive(true);
-
-            SimBalanceConfig cfg = mgr.Config;
-            string title = "";
-            string costLine = "";
-            string desc = "";
-            string reqLine = "";
-            bool isOk = true;
-
-            switch (_hoveredActionIdx)
-            {
-                case 0:
-                {
-                    isOk = mgr.CanQueueUnitDetailed(teamId, UnitType.Vanguard, out ResourceBundle c, out string fail);
-                    title = "KALKANLI (Ön Hat Piyadesi)  —  Kısayol: [Z]";
-                    costLine = $"Maliyet: 55 Erzak, 25 Odun, 15 Altın   •   Nüfus: 1.0   •   Can: 165 HP   •   Süre: {cfg.VanguardTrainTime:F1} sn";
-                    desc = "Ağır kalkanlı ön hat savaşçısı. Kaynak bölgelerini 1.6x EN HIZLI ele geçirir, yan yana durduğunda Kalkan Duvarı açar (-%24 ön hasar) ve Akıncıları ezer (2.15x).";
-                    reqLine = isOk ? "<color=#7EE88A>✓ Üretime Hazır — Tıkla veya [Z]'ye bas</color>" : $"<color=#FF6858>⚠ {fail}</color>";
-                    break;
-                }
-                case 1:
-                {
-                    isOk = mgr.CanQueueUnitDetailed(teamId, UnitType.Ranger, out ResourceBundle c, out string fail);
-                    title = "OKÇU (Menzilli Nişancı)  —  Kısayol: [X]";
-                    costLine = $"Maliyet: 40 Erzak, 30 Odun, 20 Altın   •   Nüfus: 1.0   •   Can: 86 HP   •   Menzil: 17.5m (+4.5m Tepe)";
-                    desc = "Arka hat okçusu. Yüksek platolardan vadi ve kuru nehir geçişlerine +%32 pusu hasarı ve +4.5m menzil kazanır. Kalkanlıları eritir (1.65x); korumasızsa Akıncılara yem olur.";
-                    reqLine = isOk ? "<color=#7EE88A>✓ Üretime Hazır — Tıkla veya [X]'e bas</color>" : $"<color=#FF6858>⚠ {fail}</color>";
-                    break;
-                }
-                case 2:
-                {
-                    isOk = mgr.CanQueueUnitDetailed(teamId, UnitType.Raider, out ResourceBundle c, out string fail);
-                    title = "AKINCI (Hızlı Süvari & Kuşatmacı)  —  Kısayol: [C]";
-                    costLine = $"Maliyet: 35 Erzak, 15 Odun, 42 Altın   •   Nüfus: 1.25   •   Can: 104 HP   •   Hız: Çok Yüksek";
-                    desc = "Kanatlardan sızan hızlı atlı. Korumasız Okçuları biçer (2.25x) ve Binalara 2.15x (göç halindeki Kervanlara ekstra 1.55x!) yıkıcı hasar verir.";
-                    reqLine = isOk ? "<color=#7EE88A>✓ Üretime Hazır — Tıkla veya [C]'ye bas</color>" : $"<color=#FF6858>⚠ {fail}</color>";
-                    break;
-                }
-                case 3:
-                {
-                    isOk = mgr.CanConstructBuildingDetailed(teamId, BuildingType.NomadYurt, out _, out string fail);
-                    title = "ÇADIR / EV (Göçebe Konut)  —  Kısayol: [Q]";
-                    costLine = "Maliyet: 35 Odun   •   Dayanıklılık: 380 HP   •   Göçebe (Ana Kampla Birlikte Taşınır)";
-                    desc = "Maksimum Nüfus Sınırını +5 artırır (en fazla 36) ve ordunun Erzak bakım tüketimini %2.5 azaltır. Ana Kamp göç ettiğinde kervan olup peşinden gelir!";
-                    reqLine = isOk ? "<color=#7EE88A>✓ Kurmaya Hazır — Tıkla ve haritada kuru bir zemin seç</color>" : $"<color=#FF6858>⚠ {fail}</color>";
-                    break;
-                }
-                case 4:
-                {
-                    isOk = mgr.CanConstructBuildingDetailed(teamId, BuildingType.ResourceOutpost, out _, out string fail);
-                    title = "KAYNAK KAMPI (İşçisiz Otomatik Üretim)  —  Kısayol: [E]";
-                    costLine = "Maliyet: 40 Odun, 10 Altın   •   Sabit Yapı (Sel Öncesi [V] ile %50 İadeli Sökülebilir)";
-                    desc = "Askerlerinle ele geçirdiğin (senin rengine dönen) Erzak, Odun veya Altın/Kömür noktasının üzerine kurulur ve işçiye gerek kalmadan sürekli otomatik gelir üretir!";
-                    reqLine = isOk ? "<color=#7EE88A>✓ Kurmaya Hazır — Tıkla ve ele geçirdiğin kaynak noktasına yerleştir</color>" : $"<color=#FF6858>⚠ {fail}</color>";
-                    break;
-                }
-                case 5:
-                {
-                    isOk = mgr.CanConstructBuildingDetailed(teamId, BuildingType.WarCamp, out _, out string fail);
-                    title = "SAVAŞ KAMPI (İkinci Kışla & Terfi Merkezi)  —  Kısayol: [T]";
-                    costLine = "Maliyet: 20 Erzak, 65 Odun, 25 Altın   •   Can: 750 HP   •   En Fazla 2 Adet (Göçebe)";
-                    desc = "İkinci paralel asker üretim kuyruğu açar (ordunu 2x hızlı büyütür) VE Kalkan Duvarı+, Tepe Oku+, Meşale+ kalıcı ordu geliştirmelerinin kilidini açar!";
-                    reqLine = isOk ? "<color=#7EE88A>✓ Kurmaya Hazır — Tıkla ve üssünün yakınına yerleştir</color>" : $"<color=#FF6858>⚠ {fail}</color>";
-                    break;
-                }
-                case 6:
-                {
-                    isOk = mgr.CanConstructBuildingDetailed(teamId, BuildingType.Hearth, out _, out string fail);
-                    title = "OCAK (Kış Isısı & Asker Şifa Alanı)  —  Kısayol: [G]";
-                    costLine = "Maliyet: 45 Odun, 20 Altın   •   Can: 460 HP   •   Etki Çapı: 22m (Sabit Yapı)";
-                    desc = "22m çevresindeki dost askerleri saniyede +4.5 HP iyileştirir ve Kış & Don krizinde yakındaki Kaynak Kamplarının -%50 donma cezasını tamamen engeller!";
-                    reqLine = isOk ? "<color=#7EE88A>✓ Kurmaya Hazır — Kaynakların veya savunma hattının yanına kur</color>" : $"<color=#FF6858>⚠ {fail}</color>";
-                    break;
-                }
-                case 7:
-                {
-                    isOk = mgr.CanConstructBuildingDetailed(teamId, BuildingType.Watchtower, out _, out string fail);
-                    title = "GÖZCÜ KULESİ (Savunma Kulesi)  —  Kısayol: [Y]";
-                    costLine = "Maliyet: 45 Odun, 10 Altın   •   Can: 520 HP   •   Hasar: 17 Ok / sn (Menzil: 24m)";
-                    desc = "Dar taş köprüleri, dağ geçidi ağızlarını ve üs kanatlarını otomatik ok atışlarıyla savunur. Sel sularında batar; yüksek platolara kurmak güvenlidir.";
-                    reqLine = isOk ? "<color=#7EE88A>✓ Kurmaya Hazır — Köprü veya üs girişine yerleştir</color>" : $"<color=#FF6858>⚠ {fail}</color>";
-                    break;
-                }
-                case 8:
-                    title = "GÖÇEBE KAMP TAŞIMA (Kervan Göçü)  —  Kısayol: [R]";
-                    costLine = "Maliyet: ÜCRETSİZ   •   Ana Kamp + Tüm Çadırlar + Savaş Kampları Birlikte Taşınır!";
-                    desc = "Sel dalgası yaklaşırken alçak kıyılardan Yüksek Platolara veya Merkez Taç Kalesi'ne taşınmanı sağlar. Göç sırasında kervanlar Akıncı baskınlarına karşı savunmasızdır!";
-                    reqLine = "<color=#7EE88A>✓ Hazır — Tıkla ve taşınmak istediğin yüksek/güvenli bölgeyi seç</color>";
-                    break;
-                case 9:
-                    title = "ALÇAK KAYNAK KAMPLARINI SÖK  —  Kısayol: [V]";
-                    costLine = "İade: +%50 Odun ve Altın (20 Odun + 5 Altın / kamp)";
-                    desc = "45 sn Sel Erken Uyarısı çaldığında sular altında kalacak kıyı ve vadi Kaynak Kamplarını yıkılmadan önce sökerek kaynaklarının yarısını kurtarır!";
-                    reqLine = "<color=#FFE27A>Tıkla veya [V]'ye bas: Yüksek Plato altındaki tüm kaynak kamplarını anında söker</color>";
-                    break;
-                case 10:
-                case 11:
-                case 12:
-                {
-                    LineUpgradeFlags flag = _hoveredActionIdx == 10 ? LineUpgradeFlags.ShieldwallBrace
-                                          : _hoveredActionIdx == 11 ? LineUpgradeFlags.HighGroundVolley
-                                          : LineUpgradeFlags.TorchRaid;
-                    bool unlocked = ((LineUpgradeFlags)ps.UpgradesMask & flag) != 0;
-                    isOk = mgr.CanUnlockUpgradeDetailed(teamId, flag, out _, out string fail);
-
-                    if (_hoveredActionIdx == 10)
-                    {
-                        title = "KALKAN DUVARI DESTEĞİ (Kalıcı Terfi)";
-                        desc = "Kalkanlıların Kalkan Duvarı hasar azaltmasını %24'ten %38'e çıkarır ve yakın dövüş hasarlarını +%22 artırır.";
-                    }
-                    else if (_hoveredActionIdx == 11)
-                    {
-                        title = "TEPE YAYLIMI (Kalıcı Terfi)";
-                        desc = "Tüm Okçuların yaylım ateşi hasarını kalıcı olarak +%18 artırır; yüksek plato ve köprü savunmalarını ölümcül yapar.";
-                    }
-                    else
-                    {
-                        title = "MEŞALE BASKINI (Kalıcı Terfi)";
-                        desc = "Akıncıların hareket hızını +%15 ve düşman binalarına/kervanlarına verdikleri kuşatma hasarını +%30 artırır.";
-                    }
-                    costLine = "Maliyet: 35 Erzak, 35 Odun, 80 Altın   •   Gereksinim: Savaş Kampı";
-                    reqLine = unlocked ? "<color=#7EE88A>✓ Bu geliştirme zaten aktif!</color>"
-                            : isOk ? "<color=#7EE88A>✓ Araştırmaya Hazır — Anında açmak için tıkla</color>"
-                            : $"<color=#FF6858>⚠ {fail}</color>";
-                    break;
-                }
-            }
-
-            _tooltipTitleText.text = title;
-            _tooltipCostText.text = costLine;
-            _tooltipDescText.text = desc;
-            _tooltipReqText.text = reqLine;
-        }
-
         private void TriggerHumanDeckAction(int index)
         {
             RTSMatchManager mgr = RTSMatchManager.Instance;
@@ -1144,83 +1936,6 @@ namespace RTS.Gameplay
             }
             if (fallback != null)
                 RTSCameraController.Instance.FocusWorldPoint(fallback.transform.position);
-        }
-
-        private void ApplyLobbySettings()
-        {
-            if (int.TryParse(_seedInput.text, out int seed) && RTSMatchManager.Instance != null)
-                RTSMatchManager.Instance.MatchSeed = seed;
-
-            UnityTransport utp = NetworkManager.Singleton.GetComponent<UnityTransport>();
-            if (utp != null && ushort.TryParse(_portInput.text, out ushort port))
-                utp.SetConnectionData(_ipInput.text, port);
-        }
-
-        // --- UI Factory Helpers ---
-        private GameObject CreatePanel(string name, Transform parent, Color color, bool blockRaycasts = true)
-        {
-            GameObject go = new GameObject(name);
-            RectTransform rt = go.AddComponent<RectTransform>();
-            rt.SetParent(parent, false);
-            Image img = go.AddComponent<Image>();
-            img.color = color;
-            img.raycastTarget = blockRaycasts;
-            return go;
-        }
-
-        private Text CreateLabel(Transform parent, string content, int fontSize, FontStyle style, TextAnchor align, Vector2 pos, Vector2 size, Color color)
-        {
-            GameObject go = new GameObject("Label");
-            RectTransform rt = go.AddComponent<RectTransform>();
-            rt.SetParent(parent, false);
-            rt.anchoredPosition = pos;
-            rt.sizeDelta = size;
-            Text t = go.AddComponent<Text>();
-            t.font = _font;
-            t.text = content;
-            t.fontSize = fontSize;
-            t.fontStyle = style;
-            t.alignment = align;
-            t.color = color;
-            t.raycastTarget = false;
-            return t;
-        }
-
-        private GameObject CreateButton(Transform parent, string label, Vector2 pos, Vector2 size, Color bgColor, int fontSize, UnityEngine.Events.UnityAction onClick)
-        {
-            GameObject go = CreatePanel("Btn_" + label, parent, bgColor, blockRaycasts: true);
-            RectTransform rt = go.GetComponent<RectTransform>();
-            rt.anchoredPosition = pos;
-            rt.sizeDelta = size;
-            Button btn = go.AddComponent<Button>();
-            btn.targetGraphic = go.GetComponent<Image>();
-            btn.onClick.AddListener(onClick);
-            CreateLabel(go.transform, label, fontSize, FontStyle.Bold, TextAnchor.MiddleCenter, Vector2.zero, size - new Vector2(6f, 4f), Color.white);
-            return go;
-        }
-
-        private InputField CreateInput(Transform parent, string defaultVal, Vector2 pos, Vector2 size)
-        {
-            GameObject go = CreatePanel("Input", parent, new Color(0.14f, 0.18f, 0.24f, 1f), blockRaycasts: true);
-            RectTransform rt = go.GetComponent<RectTransform>();
-            rt.anchoredPosition = pos;
-            rt.sizeDelta = size;
-            Text txt = CreateLabel(go.transform, defaultVal, 14, FontStyle.Normal, TextAnchor.MiddleCenter, Vector2.zero, size - new Vector2(10f, 4f), Color.white);
-            txt.supportRichText = false;
-            InputField inp = go.AddComponent<InputField>();
-            inp.textComponent = txt;
-            inp.text = defaultVal;
-            return inp;
-        }
-
-        private static void SetRect(GameObject go, Vector2 anchorMin, Vector2 anchorMax, Vector2 pivot, Vector2 pos, Vector2 size)
-        {
-            RectTransform rt = go.GetComponent<RectTransform>();
-            rt.anchorMin = anchorMin;
-            rt.anchorMax = anchorMax;
-            rt.pivot = pivot;
-            rt.anchoredPosition = pos;
-            rt.sizeDelta = size;
         }
 
         private static string FormatPhaseTitle(ClimatePhase p)

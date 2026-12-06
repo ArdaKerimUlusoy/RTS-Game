@@ -34,6 +34,19 @@ namespace RTS.Gameplay
         public NetworkList<NetPlayerEconomyState> PlayersNet;
         public NetworkVariable<NetClimateState> ClimateNet = new NetworkVariable<NetClimateState>();
 
+        // ---- Pre-game lobby (AoE-style slots) ----
+        public NetworkList<NetLobbySlot> LobbySlots;
+        public NetworkVariable<bool> MatchStarted = new NetworkVariable<bool>(false);
+        public NetworkVariable<int> LobbySeed = new NetworkVariable<int>(2026);
+        public NetworkVariable<int> SidesPacked = new NetworkVariable<int>(TeamRelations.Pack(0, 1, 2, 3));
+        public NetworkVariable<bool> SessionIsOnline = new NetworkVariable<bool>(false);
+        public NetworkVariable<Unity.Collections.FixedString32Bytes> SessionCodeNet = new NetworkVariable<Unity.Collections.FixedString32Bytes>();
+        public NetworkVariable<Unity.Collections.FixedString64Bytes> SessionNameNet = new NetworkVariable<Unity.Collections.FixedString64Bytes>();
+        public NetworkVariable<float> MatchClock = new NetworkVariable<float>(0f);
+
+        /// <summary>Raised on every peer when the server sends a lobby / match notice (errors, "X joined"...).</summary>
+        public static event System.Action<string, bool> LobbyNotice;
+
         public SimBalanceConfig Config { get; private set; } = new SimBalanceConfig();
         public ClimatePhase CurrentPhase => (ClimatePhase)ClimateNet.Value.CurrentPhase;
 
@@ -43,6 +56,8 @@ namespace RTS.Gameplay
         private float _subEventCooldown = 78f;
         private bool _matchInitialized;
         private int _lastHarvestAnnouncedTeam = -1;
+        // A client's name RPC can arrive before the server has seated it → keep it until it gets a slot
+        private readonly Dictionary<ulong, Unity.Collections.FixedString32Bytes> _pendingNames = new Dictionary<ulong, Unity.Collections.FixedString32Bytes>();
 
         // ~20-Minute Paced Season Sequence: Temperate breathing windows between Major Crisis Waves!
         private readonly ClimatePhase[] _climateSequence =
@@ -66,31 +81,347 @@ namespace RTS.Gameplay
         {
             Instance = this;
             PlayersNet = new NetworkList<NetPlayerEconomyState>();
+            LobbySlots = new NetworkList<NetLobbySlot>();
         }
 
         public override void OnNetworkSpawn()
         {
             Instance = this;
             ClimateNet.OnValueChanged += OnClimateStateChanged;
+            SidesPacked.OnValueChanged += OnSidesChanged;
+            TeamRelations.ApplyPacked(SidesPacked.Value);
 
             if (IsServer)
             {
                 NetworkManager.Singleton.OnClientConnectedCallback += OnClientConnected;
-                InitializeServerMatch();
+                NetworkManager.Singleton.OnClientDisconnectCallback += OnClientDisconnected;
+                ServerInitLobby();
             }
             else
             {
                 ApplyClimateToTerrain(ClimateNet.Value);
+                // Tell the host our name as soon as we are in
+                LobbySetNameRpc(new Unity.Collections.FixedString32Bytes(ClampName(MatchLaunchConfig.LocalPlayerName)));
             }
         }
 
         public override void OnNetworkDespawn()
         {
             ClimateNet.OnValueChanged -= OnClimateStateChanged;
+            SidesPacked.OnValueChanged -= OnSidesChanged;
             if (IsServer && NetworkManager.Singleton != null)
             {
                 NetworkManager.Singleton.OnClientConnectedCallback -= OnClientConnected;
+                NetworkManager.Singleton.OnClientDisconnectCallback -= OnClientDisconnected;
             }
+            TeamRelations.ResetFreeForAll();
+        }
+
+        private void OnSidesChanged(int prev, int next)
+        {
+            TeamRelations.ApplyPacked(next);
+        }
+
+        // =====================================================================
+        // PRE-GAME LOBBY (server authoritative; UI lives in MainMenuUI)
+        // =====================================================================
+
+        private static readonly AIArchetype[] DefaultArchetypes =
+        {
+            AIArchetype.Warlord, AIArchetype.Outrider, AIArchetype.Highlander, AIArchetype.NomadKing
+        };
+
+        private static string ClampName(string n)
+        {
+            if (string.IsNullOrWhiteSpace(n)) n = "Oyuncu";
+            n = n.Trim();
+            // FixedString32Bytes holds 29 UTF-8 bytes; Turkish letters take 2 bytes
+            while (System.Text.Encoding.UTF8.GetByteCount(n) > 28) n = n.Substring(0, n.Length - 1);
+            return n;
+        }
+
+        private void ServerInitLobby()
+        {
+            LobbySlots.Clear();
+            MatchStarted.Value = false;
+            SessionIsOnline.Value = MatchLaunchConfig.IsOnline;
+            SessionCodeNet.Value = new Unity.Collections.FixedString32Bytes(MatchLaunchConfig.JoinCode ?? "");
+            SessionNameNet.Value = new Unity.Collections.FixedString64Bytes(string.IsNullOrEmpty(MatchLaunchConfig.SessionDisplayName)
+                ? "Yerel Oyun" : MatchLaunchConfig.SessionDisplayName);
+            LobbySeed.Value = MatchSeed;
+
+            LaunchMode mode = MatchLaunchConfig.Mode;
+            ulong hostId = NetworkManager.Singleton.LocalClientId;
+            for (int i = 0; i < 4; i++)
+            {
+                NetLobbySlot slot = new NetLobbySlot { Kind = (int)LobbySlotKind.Open, Side = i, Archetype = (int)DefaultArchetypes[i] };
+                if (mode == LaunchMode.WatchAI)
+                {
+                    slot.Kind = (int)LobbySlotKind.AI;
+                }
+                else if (i == 0)
+                {
+                    slot.Kind = (int)LobbySlotKind.Human;
+                    slot.ClientId = hostId;
+                    slot.Ready = true;
+                    slot.Name = new Unity.Collections.FixedString32Bytes(ClampName(MatchLaunchConfig.LocalPlayerName));
+                }
+                else if (i == 1)
+                {
+                    // Every lobby starts as "you vs 1 bot" so Start works immediately; host edits from there
+                    slot.Kind = (int)LobbySlotKind.AI;
+                }
+                else
+                {
+                    slot.Kind = mode == LaunchMode.LocalVsBots ? (int)LobbySlotKind.Closed : (int)LobbySlotKind.Open;
+                }
+                LobbySlots.Add(slot);
+            }
+        }
+
+        private int FindSlotOfClient(ulong clientId)
+        {
+            for (int i = 0; i < LobbySlots.Count; i++)
+            {
+                NetLobbySlot s = LobbySlots[i];
+                if (s.Kind == (int)LobbySlotKind.Human && s.ClientId == clientId) return i;
+            }
+            return -1;
+        }
+
+        private bool IsHostSender(RpcParams p) => p.Receive.SenderClientId == NetworkManager.ServerClientId;
+
+        private void ServerNotice(string msg, bool isError)
+        {
+            LobbyNoticeRpc(msg, isError);
+        }
+
+        [Rpc(SendTo.ClientsAndHost)]
+        private void LobbyNoticeRpc(string msg, bool isError)
+        {
+            LobbyNotice?.Invoke(msg, isError);
+        }
+
+        [Rpc(SendTo.Server, RequireOwnership = false)]
+        public void LobbySetNameRpc(Unity.Collections.FixedString32Bytes name, RpcParams rpcParams = default)
+        {
+            ulong sender = rpcParams.Receive.SenderClientId;
+            _pendingNames[sender] = name;
+            int idx = FindSlotOfClient(sender);
+            if (idx < 0) return;
+            NetLobbySlot s = LobbySlots[idx];
+            s.Name = name;
+            LobbySlots[idx] = s;
+        }
+
+        [Rpc(SendTo.Server, RequireOwnership = false)]
+        public void LobbyTakeSlotRpc(int slotIdx, RpcParams rpcParams = default)
+        {
+            if (MatchStarted.Value || slotIdx < 0 || slotIdx >= LobbySlots.Count) return;
+            NetLobbySlot target = LobbySlots[slotIdx];
+            if (target.Kind != (int)LobbySlotKind.Open) return;
+
+            ulong sender = rpcParams.Receive.SenderClientId;
+            Unity.Collections.FixedString32Bytes name = _pendingNames.TryGetValue(sender, out Unity.Collections.FixedString32Bytes known)
+                ? known : new Unity.Collections.FixedString32Bytes("Oyuncu");
+            int old = FindSlotOfClient(sender);
+            if (old >= 0)
+            {
+                NetLobbySlot o = LobbySlots[old];
+                name = o.Name;
+                o.Kind = (int)LobbySlotKind.Open;
+                o.ClientId = 0;
+                o.Ready = false;
+                o.Name = default;
+                LobbySlots[old] = o;
+            }
+            target.Kind = (int)LobbySlotKind.Human;
+            target.ClientId = sender;
+            target.Ready = sender == NetworkManager.ServerClientId;
+            target.Name = name;
+            LobbySlots[slotIdx] = target;
+        }
+
+        [Rpc(SendTo.Server, RequireOwnership = false)]
+        public void LobbySpectateRpc(RpcParams rpcParams = default)
+        {
+            if (MatchStarted.Value) return;
+            int idx = FindSlotOfClient(rpcParams.Receive.SenderClientId);
+            if (idx < 0) return;
+            NetLobbySlot o = LobbySlots[idx];
+            o.Kind = (int)LobbySlotKind.Open;
+            o.ClientId = 0;
+            o.Ready = false;
+            o.Name = default;
+            LobbySlots[idx] = o;
+        }
+
+        [Rpc(SendTo.Server, RequireOwnership = false)]
+        public void LobbySetSideRpc(int slotIdx, int side, RpcParams rpcParams = default)
+        {
+            if (MatchStarted.Value || slotIdx < 0 || slotIdx >= LobbySlots.Count) return;
+            NetLobbySlot s = LobbySlots[slotIdx];
+            bool own = s.Kind == (int)LobbySlotKind.Human && s.ClientId == rpcParams.Receive.SenderClientId;
+            bool hostEditsBot = IsHostSender(rpcParams) && s.Kind == (int)LobbySlotKind.AI;
+            if (!own && !hostEditsBot) return;
+            s.Side = Mathf.Clamp(side, 0, 3);
+            LobbySlots[slotIdx] = s;
+        }
+
+        [Rpc(SendTo.Server, RequireOwnership = false)]
+        public void LobbySetReadyRpc(bool ready, RpcParams rpcParams = default)
+        {
+            if (MatchStarted.Value) return;
+            int idx = FindSlotOfClient(rpcParams.Receive.SenderClientId);
+            if (idx < 0) return;
+            NetLobbySlot s = LobbySlots[idx];
+            s.Ready = ready;
+            LobbySlots[idx] = s;
+        }
+
+        /// <summary>Host only: Open / Bot / Closed. A player sitting there is moved to the spectators.</summary>
+        [Rpc(SendTo.Server, RequireOwnership = false)]
+        public void LobbyHostSetKindRpc(int slotIdx, int kind, RpcParams rpcParams = default)
+        {
+            if (MatchStarted.Value || !IsHostSender(rpcParams) || slotIdx < 0 || slotIdx >= LobbySlots.Count) return;
+            if (kind == (int)LobbySlotKind.Human) return;
+            NetLobbySlot s = LobbySlots[slotIdx];
+            if (s.Kind == (int)LobbySlotKind.Human && s.ClientId == NetworkManager.ServerClientId && kind != (int)LobbySlotKind.Human)
+            {
+                // Host frees his own seat → becomes spectator (e.g. to watch 4 bots)
+            }
+            s.Kind = kind;
+            s.ClientId = 0;
+            s.Ready = false;
+            s.Name = default;
+            if (kind == (int)LobbySlotKind.AI && (s.Archetype < 0 || s.Archetype > 3)) s.Archetype = (int)DefaultArchetypes[slotIdx];
+            LobbySlots[slotIdx] = s;
+        }
+
+        [Rpc(SendTo.Server, RequireOwnership = false)]
+        public void LobbyHostSetArchetypeRpc(int slotIdx, int archetype, RpcParams rpcParams = default)
+        {
+            if (MatchStarted.Value || !IsHostSender(rpcParams) || slotIdx < 0 || slotIdx >= LobbySlots.Count) return;
+            NetLobbySlot s = LobbySlots[slotIdx];
+            if (s.Kind != (int)LobbySlotKind.AI) return;
+            s.Archetype = Mathf.Clamp(archetype, 0, 3);
+            LobbySlots[slotIdx] = s;
+        }
+
+        [Rpc(SendTo.Server, RequireOwnership = false)]
+        public void LobbyHostSetSeedRpc(int seed, RpcParams rpcParams = default)
+        {
+            if (MatchStarted.Value || !IsHostSender(rpcParams)) return;
+            LobbySeed.Value = seed;
+        }
+
+        [Rpc(SendTo.Server, RequireOwnership = false)]
+        public void LobbyHostStartRpc(RpcParams rpcParams = default)
+        {
+            if (MatchStarted.Value || !IsHostSender(rpcParams)) return;
+            if (!ValidateLobby(out string reason))
+            {
+                ServerNotice(reason, true);
+                return;
+            }
+            ServerStartMatch();
+        }
+
+        /// <summary>Same rules the lobby UI uses to enable / explain the Start button.</summary>
+        public bool ValidateLobby(out string reason)
+        {
+            reason = "";
+            int occupied = 0;
+            int sideMask = 0;
+            for (int i = 0; i < LobbySlots.Count; i++)
+            {
+                NetLobbySlot s = LobbySlots[i];
+                if (!s.IsOccupied) continue;
+                occupied++;
+                sideMask |= 1 << s.Side;
+                if (s.Kind == (int)LobbySlotKind.Human && !s.Ready && s.ClientId != NetworkManager.ServerClientId)
+                {
+                    reason = $"{s.Name} henüz HAZIR değil.";
+                    return false;
+                }
+            }
+            if (occupied < 2)
+            {
+                reason = "En az 2 oyuncu gerekli (bir slota bot ekleyebilirsin).";
+                return false;
+            }
+            int sides = 0;
+            for (int b = 0; b < 4; b++) if ((sideMask & (1 << b)) != 0) sides++;
+            if (sides < 2)
+            {
+                reason = "Herkes aynı takımda! En az iki farklı takım olmalı.";
+                return false;
+            }
+            return true;
+        }
+
+        private void ServerStartMatch()
+        {
+            // Rearrange so allies start next to each other (AoE "team positions together")
+            bool[] occ = new bool[4];
+            int[] sides = new int[4];
+            NetLobbySlot[] before = new NetLobbySlot[4];
+            for (int i = 0; i < 4; i++)
+            {
+                before[i] = LobbySlots[i];
+                occ[i] = before[i].IsOccupied;
+                sides[i] = before[i].Side;
+            }
+            int[] map = LobbyLayout.ComputeStartSlots(occ, sides);
+            NetLobbySlot[] after = new NetLobbySlot[4];
+            for (int i = 0; i < 4; i++)
+                after[i] = new NetLobbySlot { Kind = (int)LobbySlotKind.Closed, Side = i, Archetype = (int)DefaultArchetypes[i] };
+            for (int i = 0; i < 4; i++)
+                if (map[i] >= 0) after[map[i]] = before[i];
+            for (int i = 0; i < 4; i++)
+                LobbySlots[i] = after[i];
+
+            SidesPacked.Value = TeamRelations.Pack(after[0].Side, after[1].Side, after[2].Side, after[3].Side);
+            TeamRelations.ApplyPacked(SidesPacked.Value);
+            MatchSeed = LobbySeed.Value;
+
+            InitializeServerMatch();
+            MatchStarted.Value = true;
+            ServerNotice("Maç başladı! İyi şanslar.", false);
+        }
+
+        private void OnClientDisconnected(ulong clientId)
+        {
+            if (!IsServer) return;
+            int idx = FindSlotOfClient(clientId);
+            if (idx < 0) return;
+
+            NetLobbySlot s = LobbySlots[idx];
+            string who = s.Name.ToString();
+            if (!MatchStarted.Value)
+            {
+                s.Kind = (int)LobbySlotKind.Open;
+                s.ClientId = 0;
+                s.Ready = false;
+                s.Name = default;
+                LobbySlots[idx] = s;
+                ServerNotice($"{who} lobiden ayrıldı.", false);
+                return;
+            }
+
+            // Mid-match: a bot takes over so the alliance isn't left with a frozen army
+            s.Kind = (int)LobbySlotKind.AI;
+            s.ClientId = 0;
+            LobbySlots[idx] = s;
+            _clientToTeam.Remove(clientId);
+            if (idx < PlayersNet.Count && !PlayersNet[idx].IsEliminated)
+            {
+                NetPlayerEconomyState p = PlayersNet[idx];
+                p.IsAI = true;
+                PlayersNet[idx] = p;
+                _skirmishAIs[idx] = new RealtimeSkirmishAI(idx, (AIArchetype)p.Archetype, MatchSeed + idx * 131);
+            }
+            ServerNotice($"{who} oyundan düştü — yerine yapay zeka geçti.", true);
         }
 
         private void OnClimateStateChanged(NetClimateState prev, NetClimateState next)
@@ -111,39 +442,68 @@ namespace RTS.Gameplay
 
         private void OnClientConnected(ulong clientId)
         {
-            if (!IsServer || !_matchInitialized) return;
-            if (_clientToTeam.ContainsKey(clientId)) return;
-
-            // BUGFIX: the Host's own connect callback arrives AFTER InitializeServerMatch().
-            // In "Watch 4 AI" mode the host is a spectator, so it must NOT steal an AI slot
-            // (previously it converted T1 into an uncontrolled "human" team that never played).
+            if (!IsServer) return;
+            // The host is seated by ServerInitLobby (or deliberately left out to spectate)
             if (clientId == Unity.Netcode.NetworkManager.ServerClientId) return;
+            if (FindSlotOfClient(clientId) >= 0) return;
 
-            // Convert the next available AI slot into a Human Multiplayer slot!
-            for (int i = 0; i < PlayersNet.Count; i++)
+            if (MatchStarted.Value)
             {
-                NetPlayerEconomyState p = PlayersNet[i];
-                if (p.IsAI && !p.IsEliminated)
-                {
-                    p.IsAI = false;
-                    PlayersNet[i] = p;
-                    _clientToTeam[clientId] = i;
-                    _skirmishAIs[i] = null;
-                    break;
-                }
+                ServerNotice("Maç sürerken katılan oyuncu izleyici olarak bağlandı.", false);
+                return; // late joiners watch
             }
+
+            for (int i = 0; i < LobbySlots.Count; i++)
+            {
+                NetLobbySlot s = LobbySlots[i];
+                if (s.Kind != (int)LobbySlotKind.Open) continue;
+                s.Kind = (int)LobbySlotKind.Human;
+                s.ClientId = clientId;
+                s.Ready = false;
+                s.Name = _pendingNames.TryGetValue(clientId, out Unity.Collections.FixedString32Bytes pending)
+                    ? pending : new Unity.Collections.FixedString32Bytes($"Oyuncu {i + 1}");
+                LobbySlots[i] = s;
+                ServerNotice($"{s.Name} lobiye katıldı!", false);
+                return;
+            }
+            ServerNotice("Lobi dolu — yeni gelen izleyici olarak bağlandı.", false);
         }
 
+        /// <summary>Slot / team this machine controls, or -1 for spectators and before the match starts.</summary>
         public int GetLocalPlayerTeamId()
         {
-            if (NetworkManager.Singleton == null || !NetworkManager.Singleton.IsListening)
-                return 0;
-            if (SpectateAllAI && IsServer)
-                return -1; // Spectator camera
+            if (NetworkManager.Singleton == null || !NetworkManager.Singleton.IsListening || !IsSpawned)
+                return -1;
+            if (!MatchStarted.Value)
+                return -1;
+            return GetLocalLobbySlot();
+        }
+
+        /// <summary>Lobby seat of this machine (works before the match too).</summary>
+        public int GetLocalLobbySlot()
+        {
+            if (NetworkManager.Singleton == null || LobbySlots == null) return -1;
             ulong localId = NetworkManager.Singleton.LocalClientId;
-            if (IsServer && _clientToTeam.TryGetValue(localId, out int serverMapped))
-                return serverMapped;
-            return Mathf.Clamp((int)localId, 0, 3);
+            for (int i = 0; i < LobbySlots.Count; i++)
+            {
+                NetLobbySlot s = LobbySlots[i];
+                if (s.Kind == (int)LobbySlotKind.Human && s.ClientId == localId) return i;
+            }
+            return -1;
+        }
+
+        public bool IsSlotActive(int slot)
+        {
+            if (LobbySlots == null || slot < 0 || slot >= LobbySlots.Count) return false;
+            return LobbySlots[slot].IsOccupied;
+        }
+
+        public string GetSlotDisplayName(int slot)
+        {
+            if (LobbySlots == null || slot < 0 || slot >= LobbySlots.Count) return $"T{slot + 1}";
+            NetLobbySlot s = LobbySlots[slot];
+            if (s.Kind == (int)LobbySlotKind.Human) return s.Name.ToString();
+            return "Bot";
         }
 
         private void InitializeServerMatch()
@@ -153,37 +513,27 @@ namespace RTS.Gameplay
             _clientToTeam.Clear();
             _skirmishAIs = new RealtimeSkirmishAI[4];
 
-            // Map currently connected clients (e.g. Host = slot 0 unless SpectateAllAI)
-            int nextHumanSlot = 0;
-            if (!SpectateAllAI)
+            // Seats come from the lobby: Human → player, AI → bot, Open/Closed → nobody (slot stays empty all match)
+            if (LobbySlots.Count < 4) ServerInitLobby();
+            for (int i = 0; i < 4; i++)
             {
-                foreach (ulong cid in NetworkManager.Singleton.ConnectedClientsIds)
-                {
-                    if (nextHumanSlot < 4)
-                    {
-                        _clientToTeam[cid] = nextHumanSlot++;
-                    }
-                }
+                NetLobbySlot ls = LobbySlots[i];
+                if (ls.Kind == (int)LobbySlotKind.Human)
+                    _clientToTeam[ls.ClientId] = i;
             }
-
-            AIArchetype[] defaultArchetypes =
-            {
-                AIArchetype.Warlord,
-                AIArchetype.Outrider,
-                AIArchetype.Highlander,
-                AIArchetype.NomadKing
-            };
 
             for (int i = 0; i < 4; i++)
             {
-                bool isHuman = _clientToTeam.ContainsValue(i);
-                AIArchetype arch = defaultArchetypes[i];
+                NetLobbySlot ls = LobbySlots[i];
+                bool isHuman = ls.Kind == (int)LobbySlotKind.Human;
+                bool active = ls.IsOccupied;
+                AIArchetype arch = (ls.Archetype >= 0 && ls.Archetype <= 3) ? (AIArchetype)ls.Archetype : DefaultArchetypes[i];
                 PlayersNet.Add(new NetPlayerEconomyState
                 {
                     PlayerId = i,
                     IsAI = !isHuman,
                     Archetype = (int)arch,
-                    IsEliminated = false,
+                    IsEliminated = !active,
                     Food = Config.StartingResources.Food,
                     Timber = Config.StartingResources.Timber,
                     GoldCoal = Config.StartingResources.GoldCoal,
@@ -194,7 +544,7 @@ namespace RTS.Gameplay
                     UpgradesMask = 0
                 });
 
-                if (!isHuman)
+                if (active && !isHuman)
                 {
                     _skirmishAIs[i] = new RealtimeSkirmishAI(i, arch, MatchSeed + i * 131);
                 }
@@ -252,6 +602,7 @@ namespace RTS.Gameplay
             int[] startZones = { 0, 1, 2, 3 }; // NW, SW, NE, SE Outer Coast scout starts
             for (int pid = 0; pid < 4; pid++)
             {
+                if (pid < PlayersNet.Count && PlayersNet[pid].IsEliminated) continue; // empty seat
                 Vector3 basePos = IslandTerrainRuntime.Instance.GetZoneWorldCenter(startZones[pid]);
                 basePos.y = IslandTerrainRuntime.Instance.SampleWalkableSurfaceY(basePos);
 
@@ -318,6 +669,7 @@ namespace RTS.Gameplay
             if (ClimateNet.Value.WinnerPlayerId >= 0) return;
 
             float dt = Time.deltaTime;
+            MatchClock.Value += dt;
             ServerTickClimateAndSubEvents(dt);
             ServerTickResourceNodesAndEconomy(dt);
             ServerTickSkirmishAIs(dt);
@@ -457,31 +809,31 @@ namespace RTS.Gameplay
             NetworkSubEventActor actor = NetworkSubEventActor.ActiveInstance;
             if (actor == null) return;
 
-            int teamsPresent = 0;
             int soleTeam = -1;
+            int bestCount = 0;
+            int sideMask = 0;
             float rSq = actor.HarvestRadius * actor.HarvestRadius;
 
             for (int p = 0; p < 4; p++)
             {
-                bool hasUnit = false;
+                int count = 0;
                 for (int i = 0; i < NetworkUnit.AllUnits.Count; i++)
                 {
                     NetworkUnit u = NetworkUnit.AllUnits[i];
                     if (u != null && u.IsSpawned && u.OwnerTeamId.Value == p &&
                         (u.transform.position - actor.transform.position).sqrMagnitude <= rSq)
-                    {
-                        hasUnit = true;
-                        break;
-                    }
+                        count++;
                 }
-                if (hasUnit)
+                if (count > 0)
                 {
-                    teamsPresent++;
-                    soleTeam = p;
+                    sideMask |= 1 << TeamRelations.Side(p);
+                    if (count > bestCount) { bestCount = count; soleTeam = p; }
                 }
             }
 
-            if (teamsPresent != 1 || soleTeam < 0) return;
+            // Contested by two alliances → nobody harvests; allies don't block each other
+            bool oneSide = sideMask != 0 && (sideMask & (sideMask - 1)) == 0;
+            if (!oneSide || soleTeam < 0) return;
 
             if (soleTeam != _lastHarvestAnnouncedTeam)
             {
@@ -698,18 +1050,21 @@ namespace RTS.Gameplay
 
         private void ServerCheckWinCondition()
         {
-            int alive = 0;
+            // Alliance victory: the match ends when only one SIDE still has a living camp
+            int sideMask = 0;
             int lastTeam = -1;
             for (int i = 0; i < PlayersNet.Count; i++)
             {
                 if (!PlayersNet[i].IsEliminated)
                 {
-                    alive++;
+                    sideMask |= 1 << TeamRelations.Side(i);
                     lastTeam = i;
                 }
             }
+            int aliveSides = 0;
+            for (int b = 0; b < 4; b++) if ((sideMask & (1 << b)) != 0) aliveSides++;
 
-            if (alive <= 1)
+            if (aliveSides <= 1)
             {
                 NetClimateState c = ClimateNet.Value;
                 c.WinnerPlayerId = lastTeam >= 0 ? lastTeam : 0;

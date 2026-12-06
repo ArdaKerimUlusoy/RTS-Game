@@ -483,7 +483,7 @@ namespace RTS.Gameplay
             for (int i = 0; i < NetworkUnit.AllUnits.Count; i++)
             {
                 NetworkUnit u = NetworkUnit.AllUnits[i];
-                if (u == null || !u.IsSpawned || u.OwnerTeamId.Value == OwnerTeamId.Value) continue;
+                if (u == null || !u.IsSpawned || !TeamRelations.AreEnemies(OwnerTeamId.Value, u.OwnerTeamId.Value)) continue;
                 float dSq = (u.transform.position - transform.position).sqrMagnitude;
                 if (dSq < bestDistSq)
                 {

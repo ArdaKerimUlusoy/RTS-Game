@@ -114,7 +114,7 @@ namespace RTS.Gameplay
             for (int i = 0; i < NetworkResourceNode.AllNodes.Count; i++)
             {
                 NetworkResourceNode n = NetworkResourceNode.AllNodes[i];
-                if (n == null || !n.IsSpawned || n.OwnerPlayerId.Value == TeamId || n.IsSubmerged()) continue;
+                if (n == null || !n.IsSpawned || TeamRelations.AreAllies(TeamId, n.OwnerPlayerId.Value) || n.IsSubmerged()) continue;
                 float dSq = (n.transform.position - origin).sqrMagnitude;
                 if (dSq > maxSq) continue;
                 if (n.IsContestedByEnemyOf(TeamId, 22f)) continue;
@@ -153,7 +153,7 @@ namespace RTS.Gameplay
             for (int i = 0; i < NetworkResourceNode.AllNodes.Count; i++)
             {
                 NetworkResourceNode n = NetworkResourceNode.AllNodes[i];
-                if (n == null || !n.IsSpawned || n.OwnerPlayerId.Value == TeamId || n.IsSubmerged()) continue;
+                if (n == null || !n.IsSpawned || TeamRelations.AreAllies(TeamId, n.OwnerPlayerId.Value) || n.IsSubmerged()) continue;
                 if (n.IsContestedByEnemyOf(TeamId, 24f)) continue;
 
                 float dSq = (n.transform.position - myScout.transform.position).sqrMagnitude;
@@ -366,7 +366,7 @@ namespace RTS.Gameplay
             float wRd = 1.0f - (wV + wR);
 
             int leader = mgr.EvaluateLeaderId();
-            if (leader != TeamId)
+            if (TeamRelations.AreEnemies(TeamId, leader))
             {
                 int lv = 0, lr = 0, lrd = 0;
                 for (int i = 0; i < NetworkUnit.AllUnits.Count; i++)
@@ -448,7 +448,7 @@ namespace RTS.Gameplay
             for (int i = 0; i < NetworkUnit.AllUnits.Count; i++)
             {
                 var enemy = NetworkUnit.AllUnits[i];
-                if (enemy == null || !enemy.IsSpawned || enemy.OwnerTeamId.Value == TeamId || enemy.IsScout.Value) continue;
+                if (enemy == null || !enemy.IsSpawned || !TeamRelations.AreEnemies(TeamId, enemy.OwnerTeamId.Value) || enemy.IsScout.Value) continue;
                 float dSq = (enemy.transform.position - myTH.transform.position).sqrMagnitude;
                 if (dSq <= 32f * 32f)
                 {
@@ -510,7 +510,7 @@ namespace RTS.Gameplay
                 for (int i = 0; i < NetworkResourceNode.AllNodes.Count; i++)
                 {
                     var n = NetworkResourceNode.AllNodes[i];
-                    if (n == null || !n.IsSpawned || n.OwnerPlayerId.Value == TeamId || n.IsSubmerged()) continue;
+                    if (n == null || !n.IsSpawned || TeamRelations.AreAllies(TeamId, n.OwnerPlayerId.Value) || n.IsSubmerged()) continue;
                     if (!IsReachableOnNavMesh(myArmy[0].transform.position, n.transform.position)) continue;
                     float dSq = (n.transform.position - myTH.transform.position).sqrMagnitude;
                     if (dSq < nearD) { nearD = dSq; near = n; }
@@ -640,7 +640,7 @@ namespace RTS.Gameplay
         {
             s = 0f;
             nodeIntent = AIActionIntent.ExpandingNodes;
-            if (n == null || !n.IsSpawned || n.IsSubmerged() || n.OwnerPlayerId.Value == TeamId) return false;
+            if (n == null || !n.IsSpawned || n.IsSubmerged() || TeamRelations.AreAllies(TeamId, n.OwnerPlayerId.Value)) return false;
             float dangerWaterY = EvaluateUpcomingFloodWaterY(mgr.ClimateNet.Value) + 0.5f;
             if (floodImminent && n.transform.position.y < dangerWaterY) return false;
             if (!IsReachableOnNavMesh(armyCenter, n.transform.position)) return false;
@@ -679,7 +679,7 @@ namespace RTS.Gameplay
                 nodeIntent = AIActionIntent.FertileValleyRush;
             }
 
-            if (n.OwnerPlayerId.Value == leaderId && leaderId != TeamId)
+            if (n.OwnerPlayerId.Value == leaderId && TeamRelations.AreEnemies(TeamId, leaderId))
             {
                 s += 36f;
                 nodeIntent = AIActionIntent.PressuringLeader;
@@ -694,7 +694,7 @@ namespace RTS.Gameplay
         {
             raidScore = 0f;
             intent = AIActionIntent.PressuringLeader;
-            if (b == null || !b.IsSpawned || b.OwnerTeamId.Value == TeamId || b.BType != BuildingType.TownHall) return false;
+            if (b == null || !b.IsSpawned || !TeamRelations.AreEnemies(TeamId, b.OwnerTeamId.Value) || b.BType != BuildingType.TownHall) return false;
             if (!(b.CurrentTHState != TownHallState.Deployed || (b.OwnerTeamId.Value == leaderId && armyCount >= 8))) return false;
             if (!IsReachableOnNavMesh(armyCenter, b.transform.position)) return false;
 
@@ -723,7 +723,7 @@ namespace RTS.Gameplay
             if (hall != null)
             {
                 pos = hall.transform.position;
-                if (hall.IsSpawned && hall.OwnerTeamId.Value != TeamId && IsReachableOnNavMesh(armyCenter, pos))
+                if (hall.IsSpawned && TeamRelations.AreEnemies(TeamId, hall.OwnerTeamId.Value) && IsReachableOnNavMesh(armyCenter, pos))
                 {
                     TryScoreRaid(hall, myTH, armyCenter, leaderId, Mathf.Max(armyCount, 8), out score, out _);
                     return true;

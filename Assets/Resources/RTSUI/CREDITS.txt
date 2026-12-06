@@ -1,0 +1,29 @@
+UI icons: game-icons.net (https://game-icons.net), CC BY 3.0 — authors Lorc, Delapouite, Cathelineau, Willdabeast.
+Fonts: Cinzel (Natanael Gama) and Source Sans 3 (Adobe), SIL Open Font License 1.1 — see Fonts/*_OFL.txt.
+Frames, buttons and medallions: generated for this project.
+
+res_food.png  <-  game-icons.net/lorc/wheat
+res_wood.png  <-  game-icons.net/delapouite/wood-pile
+res_gold.png  <-  game-icons.net/willdabeast/gold-bar
+res_pop.png  <-  game-icons.net/delapouite/house
+ico_time.png  <-  game-icons.net/lorc/hourglass
+unit_vanguard.png  <-  game-icons.net/cathelineau/swordman
+unit_ranger.png  <-  game-icons.net/lorc/bowman
+unit_raider.png  <-  game-icons.net/delapouite/cavalry
+unit_scout.png  <-  game-icons.net/lorc/spyglass
+bld_yurt.png  <-  game-icons.net/delapouite/camping-tent
+bld_outpost.png  <-  game-icons.net/delapouite/barn
+bld_warcamp.png  <-  game-icons.net/delapouite/barracks-tent
+bld_hearth.png  <-  game-icons.net/lorc/campfire
+bld_tower.png  <-  game-icons.net/delapouite/watchtower
+act_migrate.png  <-  game-icons.net/delapouite/old-wagon
+act_salvage.png  <-  game-icons.net/lorc/hammer-drop
+upg_shield.png  <-  game-icons.net/lorc/shield-reflect
+upg_volley.png  <-  game-icons.net/lorc/arrow-flights
+upg_torch.png  <-  game-icons.net/delapouite/torch
+ico_build.png  <-  game-icons.net/lorc/hammer-nails
+ico_units.png  <-  game-icons.net/lorc/crossed-swords
+ico_upgrade.png  <-  game-icons.net/lorc/anvil
+ico_event.png  <-  game-icons.net/lorc/hunting-horn
+ico_crown.png  <-  game-icons.net/lorc/crown
+ico_scroll.png  <-  game-icons.net/lorc/scroll-unfurled

@@ -76,6 +76,44 @@ namespace RTS.Gameplay
         }
     }
 
+    public enum LobbySlotKind
+    {
+        Open = 0,    // empty, anyone can sit here
+        Human = 1,   // a connected player
+        AI = 2,      // a bot added by the host
+        Closed = 3   // not used this match
+    }
+
+    /// <summary>One row of the AoE-style pre-game lobby (also kept during the match for names / kinds).</summary>
+    public struct NetLobbySlot : INetworkSerializable, IEquatable<NetLobbySlot>
+    {
+        public int Kind;
+        public ulong ClientId;
+        public int Side;
+        public int Archetype;
+        public bool Ready;
+        public Unity.Collections.FixedString32Bytes Name;
+
+        public LobbySlotKind SlotKind => (LobbySlotKind)Kind;
+        public bool IsOccupied => Kind == (int)LobbySlotKind.Human || Kind == (int)LobbySlotKind.AI;
+
+        public void NetworkSerialize<T>(BufferSerializer<T> serializer) where T : IReaderWriter
+        {
+            serializer.SerializeValue(ref Kind);
+            serializer.SerializeValue(ref ClientId);
+            serializer.SerializeValue(ref Side);
+            serializer.SerializeValue(ref Archetype);
+            serializer.SerializeValue(ref Ready);
+            serializer.SerializeValue(ref Name);
+        }
+
+        public bool Equals(NetLobbySlot other)
+        {
+            return Kind == other.Kind && ClientId == other.ClientId && Side == other.Side &&
+                   Archetype == other.Archetype && Ready == other.Ready && Name.Equals(other.Name);
+        }
+    }
+
     public struct NetClimateState : INetworkSerializable, IEquatable<NetClimateState>
     {
         public int CurrentPhase;

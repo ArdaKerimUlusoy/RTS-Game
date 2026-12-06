@@ -38,6 +38,13 @@ namespace RTS.Gameplay
         private Text _scoreText;
         private Text _bodyText;
         private Font _font;
+
+        /// <summary>Driven by the HUD: shown for spectators, hidden for players (clean AoE IV-style screen).</summary>
+        public static bool Visible = true;
+
+        /// <summary>Driven by the HUD: top edge (below the player list), in 1920x1080 canvas units.</summary>
+        public static float TopOffset = -250f;
+        private RectTransform _panelRect;
         private bool _dirty = true;
         private float _refreshTimer;
         private int _lastBattleCount = -1;
@@ -55,7 +62,7 @@ namespace RTS.Gameplay
 
         private void BuildUI()
         {
-            _font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+            _font = UISkin.Font;
 
             _canvasGo = new GameObject("RTS_BattleFeedCanvas");
             _canvasGo.transform.SetParent(transform, false);
@@ -73,11 +80,19 @@ namespace RTS.Gameplay
             prt.anchorMin = new Vector2(1f, 1f);
             prt.anchorMax = new Vector2(1f, 1f);
             prt.pivot = new Vector2(1f, 1f);
-            prt.anchoredPosition = new Vector2(-14f, -74f);
-            prt.sizeDelta = new Vector2(430f, 236f);
+            prt.anchoredPosition = new Vector2(-14f, -120f);
+            prt.sizeDelta = new Vector2(360f, 236f);
+            _panelRect = prt;
             Image bg = _panel.AddComponent<Image>();
             bg.color = new Color(0.06f, 0.08f, 0.11f, 0.82f);
             bg.raycastTarget = false;
+            Sprite skin = UISkin.Get("panel_dark");
+            if (skin != null)
+            {
+                bg.sprite = skin;
+                bg.type = Image.Type.Sliced;
+                bg.color = new Color(1f, 1f, 1f, 0.95f);
+            }
 
             GameObject stripe = new GameObject("FeedStripe");
             RectTransform srt = stripe.AddComponent<RectTransform>();
@@ -91,9 +106,10 @@ namespace RTS.Gameplay
             si.color = new Color(1f, 0.55f, 0.22f, 0.95f);
             si.raycastTarget = false;
 
-            _headerText = CreateText("Header", 14, FontStyle.Bold, TextAnchor.UpperLeft, new Vector2(12f, -8f), new Vector2(406f, 20f));
-            _scoreText = CreateText("Score", 12, FontStyle.Bold, TextAnchor.UpperLeft, new Vector2(12f, -30f), new Vector2(406f, 18f));
-            _bodyText = CreateText("Body", 13, FontStyle.Normal, TextAnchor.UpperLeft, new Vector2(12f, -54f), new Vector2(406f, 176f));
+            _headerText = CreateText("Header", 13, FontStyle.Bold, TextAnchor.UpperLeft, new Vector2(14f, -10f), new Vector2(336f, 20f));
+            _scoreText = CreateText("Score", 12, FontStyle.Bold, TextAnchor.UpperLeft, new Vector2(14f, -32f), new Vector2(336f, 18f));
+            _bodyText = CreateText("Body", 12, FontStyle.Normal, TextAnchor.UpperLeft, new Vector2(14f, -56f), new Vector2(336f, 174f));
+            stripe.SetActive(false);
             _bodyText.lineSpacing = 1.1f;
 
             _canvasGo.SetActive(false);
@@ -227,7 +243,10 @@ namespace RTS.Gameplay
 
         private void Update()
         {
-            bool inMatch = RTSMatchManager.Instance != null && RTSMatchManager.Instance.IsSpawned;
+            bool inMatch = RTSMatchManager.Instance != null && RTSMatchManager.Instance.IsSpawned && RTSMatchManager.Instance.MatchStarted.Value;
+            if (_panel.activeSelf != Visible) _panel.SetActive(Visible);
+            if (_panelRect != null && Mathf.Abs(_panelRect.anchoredPosition.y - TopOffset) > 0.5f)
+                _panelRect.anchoredPosition = new Vector2(-10f, TopOffset);
             if (_canvasGo.activeSelf != inMatch)
             {
                 _canvasGo.SetActive(inMatch);
@@ -264,7 +283,7 @@ namespace RTS.Gameplay
             string battleStr = battles > 0
                 ? $"<color=#FF8A5C>{battles} aktif çatışma</color>   <color=#9AA7B4>[B] çatışmaya git</color>"
                 : "<color=#9AA7B4>Sakin   ·   [B] çatışmaya git</color>";
-            _headerText.text = $"<color=#FFB347>SAVAŞ AKIŞI</color>     {battleStr}";
+            _headerText.text = $"<color=#E9CB8B>SAVAŞ AKIŞI</color>     {battleStr}";
 
             StringBuilder sb = new StringBuilder();
             for (int t = 0; t < 4; t++)

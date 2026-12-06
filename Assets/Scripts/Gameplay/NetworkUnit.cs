@@ -701,7 +701,7 @@ namespace RTS.Gameplay
             for (int i = 0; i < AllUnits.Count; i++)
             {
                 NetworkUnit cand = AllUnits[i];
-                if (cand == null || !cand.IsSpawned || cand.OwnerTeamId.Value == OwnerTeamId.Value) continue;
+                if (cand == null || !cand.IsSpawned || !TeamRelations.AreEnemies(OwnerTeamId.Value, cand.OwnerTeamId.Value)) continue;
                 float dSq = (cand.transform.position - transform.position).sqrMagnitude;
                 if (dSq > rSq) continue;
 
@@ -727,7 +727,7 @@ namespace RTS.Gameplay
             for (int i = 0; i < NetworkBuilding.AllBuildings.Count; i++)
             {
                 NetworkBuilding b = NetworkBuilding.AllBuildings[i];
-                if (b == null || !b.IsSpawned || b.OwnerTeamId.Value == OwnerTeamId.Value) continue;
+                if (b == null || !b.IsSpawned || !TeamRelations.AreEnemies(OwnerTeamId.Value, b.OwnerTeamId.Value)) continue;
                 float dSq = (b.transform.position - transform.position).sqrMagnitude;
                 if (dSq < bestDistSq)
                 {

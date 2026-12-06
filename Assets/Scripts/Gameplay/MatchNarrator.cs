@@ -51,17 +51,8 @@ namespace RTS.Gameplay
         private const float EntryLifetime = 18f;
         private bool _feedDirty = true;
 
-        // Objective card
-        private GameObject _objectiveCard;
 
         // Season banner
-        private GameObject _banner;
-        private CanvasGroup _bannerGroup;
-        private Image _bannerBg;
-        private Text _bannerTitle;
-        private Text _bannerBody;
-        private float _bannerTimer;
-        private const float BannerDuration = 7.5f;
         private int _lastPhase = -1;
 
         // World status labels
@@ -109,83 +100,10 @@ namespace RTS.Gameplay
             scaler.referenceResolution = new Vector2(1920f, 1080f);
             scaler.matchWidthOrHeight = 0.5f;
 
-            // --- Economy / production feed (left, under the 4 team cards) ---
-            GameObject feed = Panel("EconomyFeed", _canvasGo.transform, new Color(0.06f, 0.08f, 0.11f, 0.84f),
-                new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(14f, -470f), new Vector2(356f, 214f));
-            Panel("Stripe", feed.transform, new Color(0.35f, 0.82f, 0.45f, 0.95f),
-                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), Vector2.zero, new Vector2(0f, 3f));
-            _feedHeader = Label(feed.transform, "", 14, FontStyle.Bold, TextAnchor.UpperLeft, new Vector2(10f, -8f), new Vector2(336f, 20f));
-            _feedBody = Label(feed.transform, "", 12, FontStyle.Normal, TextAnchor.UpperLeft, new Vector2(10f, -32f), new Vector2(340f, 178f));
-            _feedBody.lineSpacing = 1.12f;
-
-            // --- Objective card (bottom-left) ---
-            _objectiveCard = Panel("ObjectiveCard", _canvasGo.transform, new Color(0.05f, 0.07f, 0.10f, 0.9f),
-                new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(14f, 14f), new Vector2(356f, 262f));
-            Panel("Stripe", _objectiveCard.transform, new Color(1f, 0.78f, 0.3f, 0.95f),
-                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), Vector2.zero, new Vector2(0f, 3f));
-            Text obj = Label(_objectiveCard.transform, "", 12, FontStyle.Normal, TextAnchor.UpperLeft, new Vector2(10f, -8f), new Vector2(340f, 174f));
-            obj.lineSpacing = 1.1f;
-            obj.text =
-                "<size=15><b><color=#FFC850>OYUNUN AMACI</color></b></size>   <color=#7A8590>[H] gizle</color>\n" +
-                "<b>Rakiplerin ANA KAMP'ını yık — son ayakta kalan kazanır.</b>\n" +
-                "<color=#8FD3FF>1</color>  Birimler kaynak noktasında durarak <b>bölgeyi ele geçirir</b>\n" +
-                "<color=#8FD3FF>2</color>  Bölgeye <b>Kaynak Kampı</b> kurulur → işçisiz otomatik gelir\n" +
-                "<color=#8FD3FF>3</color>  Gelirle Ana Kamp / Savaş Kampı <b>asker yetiştirir</b>\n" +
-                "<color=#8FD3FF>4</color>  Her 2-3 dk bir <b>iklim krizi</b> haritayı değiştirir\n" +
-                "<color=#FF9A5C>Kalkanlı</color> > <color=#FFD36A>Akıncı</color> > <color=#9BE38A>Okçu</color> > <color=#FF9A5C>Kalkanlı</color>  <color=#7A8590>(güçlü olduğu)</color>";
-
-            // Unit legend: the same icons that float above every unit
-            BuildLegendEntry(0, UnitType.Vanguard, false, "Kalkanlı", "büyük kalkan, yavaş, dayanıklı");
-            BuildLegendEntry(1, UnitType.Ranger, false, "Okçu", "pelerin + yay, uzaktan vurur");
-            BuildLegendEntry(2, UnitType.Raider, false, "Akıncı", "kahverengi at, çok hızlı");
-            BuildLegendEntry(3, UnitType.Raider, true, "Keşifçi", "beyaz at + flama, keşif");
-
-            // --- Season banner (upper-center, under the timeline) ---
-            _banner = Panel("SeasonBanner", _canvasGo.transform, new Color(0.08f, 0.1f, 0.14f, 0.94f),
-                new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -160f), new Vector2(820f, 132f));
-            _bannerBg = _banner.GetComponent<Image>();
-            _bannerGroup = _banner.AddComponent<CanvasGroup>();
-            _bannerGroup.blocksRaycasts = false;
-            _bannerGroup.interactable = false;
-            _bannerTitle = Label(_banner.transform, "", 28, FontStyle.Bold, TextAnchor.UpperCenter, new Vector2(10f, -10f), new Vector2(800f, 40f));
-            _bannerBody = Label(_banner.transform, "", 15, FontStyle.Normal, TextAnchor.UpperCenter, new Vector2(10f, -54f), new Vector2(800f, 74f));
-            _bannerBody.horizontalOverflow = HorizontalWrapMode.Wrap;
-            _banner.SetActive(false);
-
+            // The old left-side economy feed, objective card and centre season banner were removed for the
+            // AoE IV-style HUD: season / elimination announcements now drop down from the top bar
+            // (NorthgardHUD.ShowEvent) and "how to play" lives in the ESC menu.
             _canvasGo.SetActive(false);
-        }
-
-        private void BuildLegendEntry(int row, UnitType role, bool scout, string unitName, string hint)
-        {
-            float y = -176f - (row % 2) * 40f;
-            float x = 10f + (row / 2) * 172f;
-
-            GameObject disc = new GameObject("LegendDisc");
-            RectTransform drt = disc.AddComponent<RectTransform>();
-            drt.SetParent(_objectiveCard.transform, false);
-            drt.anchorMin = drt.anchorMax = new Vector2(0f, 1f);
-            drt.pivot = new Vector2(0f, 1f);
-            drt.anchoredPosition = new Vector2(x, y);
-            drt.sizeDelta = new Vector2(34f, 34f);
-            RawImage di = disc.AddComponent<RawImage>();
-            di.texture = UnitIconFactory.Disc();
-            di.color = new Color(0.3f, 0.36f, 0.44f, 1f);
-            di.raycastTarget = false;
-
-            GameObject icon = new GameObject("LegendIcon");
-            RectTransform irt = icon.AddComponent<RectTransform>();
-            irt.SetParent(disc.transform, false);
-            irt.anchorMin = irt.anchorMax = new Vector2(0.5f, 0.5f);
-            irt.pivot = new Vector2(0.5f, 0.5f);
-            irt.anchoredPosition = Vector2.zero;
-            irt.sizeDelta = new Vector2(23f, 23f);
-            RawImage ii = icon.AddComponent<RawImage>();
-            ii.texture = UnitIconFactory.Get(role, scout);
-            ii.raycastTarget = false;
-
-            Text t = Label(_objectiveCard.transform, $"<b>{unitName}</b>\n<size=10><color=#9AA7B4>{hint}</color></size>", 12, FontStyle.Normal,
-                           TextAnchor.UpperLeft, new Vector2(x + 40f, y), new Vector2(130f, 36f));
-            t.horizontalOverflow = HorizontalWrapMode.Wrap;
         }
 
         private GameObject Panel(string panelName, Transform parent, Color col, Vector2 aMin, Vector2 aMax, Vector2 pivot, Vector2 pos, Vector2 size)
@@ -201,6 +119,16 @@ namespace RTS.Gameplay
             Image img = go.AddComponent<Image>();
             img.color = col;
             img.raycastTarget = false;
+            // AoE skin for the big cards (stripes stay flat colour)
+            string sprite = panelName == "SeasonBanner" ? "btn_stone"
+                          : (panelName == "EconomyFeed" || panelName == "ObjectiveCard") ? "panel_dark" : null;
+            Sprite sp = sprite != null ? UISkin.Get(sprite) : null;
+            if (sp != null)
+            {
+                img.sprite = sp;
+                img.type = Image.Type.Sliced;
+                if (sprite == "panel_dark") img.color = new Color(1f, 1f, 1f, 0.95f);
+            }
             return go;
         }
 
@@ -358,7 +286,7 @@ namespace RTS.Gameplay
                         vfx.SpawnFloatingText(pos + Vector3.up * 9f, "GELİŞTİRME!", new Color(0.75f, 0.6f, 1f), 1.6f, 2.4f, true);
                         vfx.SpawnSparkle(pos + Vector3.up * 3f, new Color(0.75f, 0.6f, 1f), 16);
                     }
-                    Push($"up_{team}_{arg}", $"{TeamTag(team)} <color=#C3A6FF>★ {UpgradeName(arg)}</color>");
+                    Push($"up_{team}_{arg}", $"{TeamTag(team)} <color=#C3A6FF>• {UpgradeName(arg)}</color>");
                     break;
 
                 case MatchEventKind.CampRelocating:
@@ -386,7 +314,7 @@ namespace RTS.Gameplay
                     break;
 
                 case MatchEventKind.SubEventHarvest:
-                    Push($"se_{team}_{arg}", $"{TeamTag(team)} <color=#FFD36A>★</color> {SubEventName(arg)} topluyor (bonus kaynak)");
+                    Push($"se_{team}_{arg}", $"{TeamTag(team)} <color=#FFD36A>•</color> {SubEventName(arg)} topluyor (bonus kaynak)");
                     break;
             }
         }
@@ -545,11 +473,7 @@ namespace RTS.Gameplay
 
         private void ShowBanner(string title, string body, Color bg)
         {
-            _bannerTitle.text = title;
-            _bannerBody.text = body;
-            _bannerBg.color = bg;
-            _bannerTimer = BannerDuration;
-            _banner.SetActive(true);
+            if (NorthgardHUD.Instance != null) NorthgardHUD.Instance.ShowEvent(title, body, bg);
         }
 
         private void UpdateBanner(RTSMatchManager mgr)
@@ -563,14 +487,6 @@ namespace RTS.Gameplay
                 Push($"ph_{phase}", $"<color=#FFC850>◆ Mevsim değişti:</color> {t}");
             }
 
-            if (_bannerTimer > 0f)
-            {
-                _bannerTimer -= Time.unscaledDeltaTime;
-                float a = _bannerTimer > BannerDuration - 0.4f ? (BannerDuration - _bannerTimer) / 0.4f
-                        : _bannerTimer < 1f ? _bannerTimer : 1f;
-                _bannerGroup.alpha = Mathf.Clamp01(a);
-                if (_bannerTimer <= 0f) _banner.SetActive(false);
-            }
         }
 
         // =====================================================================
@@ -580,7 +496,7 @@ namespace RTS.Gameplay
         private void Update()
         {
             RTSMatchManager mgr = RTSMatchManager.Instance;
-            bool inMatch = mgr != null && mgr.IsSpawned;
+            bool inMatch = mgr != null && mgr.IsSpawned && mgr.MatchStarted.Value;
             if (_canvasGo.activeSelf != inMatch)
             {
                 _canvasGo.SetActive(inMatch);
@@ -594,10 +510,6 @@ namespace RTS.Gameplay
             if (!inMatch) return;
 
             _cam = Camera.main;
-
-            Keyboard kb = Keyboard.current;
-            if (kb != null && kb.hKey.wasPressedThisFrame)
-                _objectiveCard.SetActive(!_objectiveCard.activeSelf);
 
             UpdateBanner(mgr);
             UpdateFeed();
@@ -623,7 +535,7 @@ namespace RTS.Gameplay
                     _feedDirty = true;
                 }
             }
-            if (!_feedDirty) return;
+            if (!_feedDirty || _feedBody == null) return;
             _feedDirty = false;
 
             _feedHeader.text = "<color=#8BE39A>EKONOMİ & ÜRETİM</color>   <color=#7A8590>kim ne yapıyor?</color>";

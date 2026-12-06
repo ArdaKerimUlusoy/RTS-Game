@@ -52,6 +52,12 @@ namespace RTS.Gameplay
         private GameObject _placementRingGo;
         private Renderer _placementRingRenderer;
 
+        /// <summary>Set by the HUD while the ESC menu is open: no hotkeys, clicks or orders reach the world.</summary>
+        public static bool InputBlocked;
+
+        /// <summary>Frame on which ESC was used to cancel placement / clear selection (so the HUD doesn't also open its menu).</summary>
+        public static int EscConsumedFrame = -1;
+
         public bool IsDraggingSelectionBox => _isBoxDragging && Vector2.Distance(_dragStartScreen, _dragCurrentScreen) > DragPixelThreshold;
         public Rect CurrentSelectionScreenRect => GetScreenRect(_dragStartScreen, _dragCurrentScreen);
 
@@ -116,6 +122,13 @@ namespace RTS.Gameplay
             }
 
             CleanupDeadSelections();
+            if (InputBlocked)
+            {
+                _isBoxDragging = false;
+                if (_placementRingGo != null && _placementRingGo.activeSelf)
+                    _placementRingGo.SetActive(false);
+                return;
+            }
             HandleHotkeys(myTeam);
             HandleMouseControls(myTeam);
             UpdatePlacementPreview(myTeam);
@@ -299,9 +312,15 @@ namespace RTS.Gameplay
             if (kb.escapeKey.wasPressedThisFrame)
             {
                 if (CurrentMode != PlacementCommandMode.None)
+                {
                     CurrentMode = PlacementCommandMode.None;
-                else
+                    EscConsumedFrame = Time.frameCount;
+                }
+                else if (SelectedUnits.Count > 0)
+                {
                     ClearSelection();
+                    EscConsumedFrame = Time.frameCount;
+                }
             }
 
             // F: Select All Own Combat Units
