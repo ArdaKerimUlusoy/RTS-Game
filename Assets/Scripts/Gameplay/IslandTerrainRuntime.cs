@@ -625,11 +625,27 @@ namespace RTS.Gameplay
                 DirectionalSun.intensity = sunIntensity;
             }
 
+            // KayKit trees are textured, so they get a multiplicative seasonal tint instead of a flat colour
+            Color kayKitTint = Color.white;
+            switch (phase)
+            {
+                case ClimatePhase.Drought: kayKitTint = new Color(1.35f, 1.05f, 0.55f); break;
+                case ClimatePhase.WinterFreeze: kayKitTint = new Color(1.45f, 1.5f, 1.6f); break;
+                case ClimatePhase.Flood: kayKitTint = new Color(0.78f, 0.88f, 0.92f); break;
+                case ClimatePhase.FloodRetreat2x: kayKitTint = new Color(1.0f, 1.18f, 0.92f); break;
+            }
+
             for (int i = 0; i < ForestCanopies.Count; i++)
             {
                 GameObject c = ForestCanopies[i];
                 if (c == null) continue;
                 TweenJuice.PlayScaleMultiplier(c, canopyScaleMult, 0.75f);
+                if (c.GetComponent<KayKitSkinMarker>() != null)
+                {
+                    Renderer[] rs = c.GetComponentsInChildren<Renderer>();
+                    for (int k = 0; k < rs.Length; k++) RTSTeamColors.ApplyColor(rs[k], kayKitTint);
+                    continue;
+                }
                 Renderer r = c.GetComponent<Renderer>();
                 if (r != null) RTSTeamColors.ApplyColor(r, canopyColor);
             }

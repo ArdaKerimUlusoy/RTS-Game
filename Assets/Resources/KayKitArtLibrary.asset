@@ -1,0 +1,127 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 243e6852b18e509498dad14aae5ce0a4, type: 3}
+  m_Name: KayKitArtLibrary
+  m_EditorClassIdentifier: Assembly-CSharp::RTS.Gameplay.KayKitArtLibrary
+  Version: 2
+  Knight: {fileID: 919132149155446097, guid: 7c5fc6c0ab38d1945ae3082fc976d2c2, type: 3}
+  Ranger: {fileID: 919132149155446097, guid: 79c391bcd15d6b845bb55f4a0e1a25ce, type: 3}
+  Barbarian: {fileID: 919132149155446097, guid: 455b407679d0b9b4ba835e5881a011da, type: 3}
+  RogueHooded: {fileID: 919132149155446097, guid: 31d8b5311fa42d74993a2c49b4baa51b, type: 3}
+  Sword1H: {fileID: 919132149155446097, guid: 3860ab6a58d08d9429b540b923e52bec, type: 3}
+  ShieldTeam: {fileID: 919132149155446097, guid: 0a9a939315bc23842b1179bd10a9fcf5, type: 3}
+  Bow: {fileID: 919132149155446097, guid: 33258da3a9aea894d9e6e6596328d69c, type: 3}
+  Axe1H: {fileID: 919132149155446097, guid: 9dbfe89e44e73434fb9cc0adf0f004cd, type: 3}
+  ShieldRoundTeam: {fileID: 919132149155446097, guid: 26bc19423d6b3d4448afbea91baf69b9, type: 3}
+  Dagger: {fileID: 919132149155446097, guid: d584e57710fb86849ae809077d74f211, type: 3}
+  VanguardController: {fileID: 9100000, guid: 03b6782d60fc8674390c7ecdfb4f11b7, type: 2}
+  RangerController: {fileID: 9100000, guid: 856d5517d3ec43c41a632d0944a21843, type: 2}
+  RaiderController: {fileID: 9100000, guid: 0a90eb5eb89164441b9fb07afd78d58b, type: 2}
+  ScoutController: {fileID: 9100000, guid: b968970e11892bb4a9276d441aac22c4, type: 2}
+  TeamMaterial: {fileID: 2100000, guid: 8a028c9d34b39cb4aa5f858d2629d292, type: 2}
+  TownHall:
+  - {fileID: 919132149155446097, guid: 85824d1b2d4327a4a81ca26819bf4d6b, type: 3}
+  - {fileID: 919132149155446097, guid: ce0ae544330402f46b11a16e04a1d437, type: 3}
+  - {fileID: 919132149155446097, guid: 74c4bae94a37927438ec23d938505481, type: 3}
+  - {fileID: 919132149155446097, guid: fdfd8a1403ac0ae44b8ad6e5ba3d8ab2, type: 3}
+  NomadYurt:
+  - {fileID: 919132149155446097, guid: 988517ca7b4e87640b39ed28adf8e97e, type: 3}
+  - {fileID: 919132149155446097, guid: 74ddcdd78305b3c4eb2dfd00dd06378e, type: 3}
+  - {fileID: 919132149155446097, guid: 1562bc1ca1756084cac0ff1846b8de83, type: 3}
+  - {fileID: 919132149155446097, guid: 7f3729c4594818b44937ebd1d89c3139, type: 3}
+  WarCamp:
+  - {fileID: 919132149155446097, guid: 68205a97d70ff2f41ada241c3efd911b, type: 3}
+  - {fileID: 919132149155446097, guid: c79646247382abd4a85a678a2b98a0d9, type: 3}
+  - {fileID: 919132149155446097, guid: a35faf62d05fb5f40978a2695ad7b6b4, type: 3}
+  - {fileID: 919132149155446097, guid: c5e38a46d4aa1fb4b9c9f96796093555, type: 3}
+  Hearth:
+  - {fileID: 919132149155446097, guid: f2fe9dce61db17b429f93b04a9ca6e78, type: 3}
+  - {fileID: 919132149155446097, guid: ab546a3dfc832c149971e813718617e0, type: 3}
+  - {fileID: 919132149155446097, guid: ee4b3482de046a6419d30d5117ad16d0, type: 3}
+  - {fileID: 919132149155446097, guid: 1c9ffbf72951e5c44861213fb6e37a89, type: 3}
+  Watchtower:
+  - {fileID: 919132149155446097, guid: 83b3053e0a8d2de45ac1ac201e68f6d6, type: 3}
+  - {fileID: 919132149155446097, guid: 347f1b6c711379543ba6a6ff77b216ad, type: 3}
+  - {fileID: 919132149155446097, guid: 5fc5cd99a1a982c4aaef988a1a887300, type: 3}
+  - {fileID: 919132149155446097, guid: 10951e7377576ba4cb33a9e4bdea08dc, type: 3}
+  OutpostFood:
+  - {fileID: 919132149155446097, guid: 265a5f78db8dd474da6f336a4d8e7999, type: 3}
+  - {fileID: 919132149155446097, guid: 879ed45a664ac354da216489971923ea, type: 3}
+  - {fileID: 919132149155446097, guid: 0afc8f16bcaf4c940a934a061aaafe17, type: 3}
+  - {fileID: 919132149155446097, guid: 0aec9a647580c8c47b4b449597aa22e5, type: 3}
+  OutpostTimber:
+  - {fileID: 919132149155446097, guid: 5ae5d6628309e7b45bc6c249e0b9d4c6, type: 3}
+  - {fileID: 919132149155446097, guid: 73e157d9459a01444af5fa66b1a071c0, type: 3}
+  - {fileID: 919132149155446097, guid: 872f5104eda2f8a42a37cf38f46b4147, type: 3}
+  - {fileID: 919132149155446097, guid: 83edfa02ab0afc149a40489ba98292a7, type: 3}
+  OutpostGold:
+  - {fileID: 919132149155446097, guid: 3a1e217d1c84487419afe783e83cd9d3, type: 3}
+  - {fileID: 919132149155446097, guid: 5711cadbcc9728340ab3c80ad2c28712, type: 3}
+  - {fileID: 919132149155446097, guid: af539905e9a4a484e86a809c58baf0a2, type: 3}
+  - {fileID: 919132149155446097, guid: d58ecfdd6464692449527fb11de5577a, type: 3}
+  Flags:
+  - {fileID: 919132149155446097, guid: c7d56922394c4724fbb64369cc30e3ff, type: 3}
+  - {fileID: 919132149155446097, guid: c803daa2a20100b47806bddef18cac72, type: 3}
+  - {fileID: 919132149155446097, guid: cc0ffe738914776459b28f3c84f37054, type: 3}
+  - {fileID: 919132149155446097, guid: 01124afa2546138478e4faf2bd1ad9b5, type: 3}
+  FoodField: {fileID: 919132149155446097, guid: e1b301ce1a748974fb586ff4824f8768, type: 3}
+  FoodProp: {fileID: 919132149155446097, guid: 99ed323dd23c03846a5e2bd9328ee755, type: 3}
+  TimberGrove: {fileID: 919132149155446097, guid: 10b4cde3c5c2fb24cbfe00e53a8477ad, type: 3}
+  TimberProp: {fileID: 919132149155446097, guid: d33be71c0081ddf4a8cfdb96c66b156f, type: 3}
+  GoldRock: {fileID: 919132149155446097, guid: 16f4af0f1de322f4da020c30d59cbc15, type: 3}
+  GoldProp: {fileID: 919132149155446097, guid: 6523141b7801ccd4b8d0d0c1c35309e4, type: 3}
+  WreckProps:
+  - {fileID: 919132149155446097, guid: 18849d4a7cb4a1b49abfb95c1eb836d4, type: 3}
+  - {fileID: 919132149155446097, guid: 4a912a0daefa50a4eaa4d9724bacc53a, type: 3}
+  - {fileID: 919132149155446097, guid: 5c0b67076ae7e994e91750d3418ab807, type: 3}
+  - {fileID: 919132149155446097, guid: 4e2bf04e47623bb468da5a3085c7da4b, type: 3}
+  Muffalo: {fileID: 919132149155446097, guid: 3344b0c9d305a9d46862682bd5e983c8, type: 3}
+  MuffaloController: {fileID: 9100000, guid: 1366e3543c983734cb1aa6b1e6342151, type: 2}
+  CaravanProps:
+  - {fileID: 919132149155446097, guid: 027a5ae6ecc46714daef2c9866631b3f, type: 3}
+  - {fileID: 919132149155446097, guid: 4e2bf04e47623bb468da5a3085c7da4b, type: 3}
+  - {fileID: 919132149155446097, guid: 4358888dd667fa8448312a56a1c934bc, type: 3}
+  - {fileID: 919132149155446097, guid: 4a912a0daefa50a4eaa4d9724bacc53a, type: 3}
+  - {fileID: 919132149155446097, guid: 99ed323dd23c03846a5e2bd9328ee755, type: 3}
+  DriftwoodProps:
+  - {fileID: 919132149155446097, guid: d33be71c0081ddf4a8cfdb96c66b156f, type: 3}
+  - {fileID: 919132149155446097, guid: d33be71c0081ddf4a8cfdb96c66b156f, type: 3}
+  - {fileID: 919132149155446097, guid: ff6d51df588ec474aa87ef5ed5e7156b, type: 3}
+  - {fileID: 919132149155446097, guid: d9876de67ca98f24c8c9e498b1571b09, type: 3}
+  - {fileID: 919132149155446097, guid: d33be71c0081ddf4a8cfdb96c66b156f, type: 3}
+  SingleTrees:
+  - {fileID: 919132149155446097, guid: 0bccc2a8bcb7b514cb3f0c5b9f57b2bb, type: 3}
+  - {fileID: 919132149155446097, guid: a6743e12c28a0d74ca5b36a0703b85b0, type: 3}
+  TreeClusters:
+  - {fileID: 919132149155446097, guid: 1c4c7d932384e6440a9fb96010ce60d2, type: 3}
+  - {fileID: 919132149155446097, guid: d6bf2181fe6c2bf48a0e4c156f604757, type: 3}
+  - {fileID: 919132149155446097, guid: 10b4cde3c5c2fb24cbfe00e53a8477ad, type: 3}
+  - {fileID: 919132149155446097, guid: e4d0e36371cf3304d985712722fa0f2b, type: 3}
+  CliffRocks:
+  - {fileID: 919132149155446097, guid: c30e69c5e8f05bf4581b7631242b0ef0, type: 3}
+  - {fileID: 919132149155446097, guid: 797c3662a3277a2459d1d6072942724e, type: 3}
+  - {fileID: 919132149155446097, guid: 16f4af0f1de322f4da020c30d59cbc15, type: 3}
+  RidgeMountains:
+  - {fileID: 919132149155446097, guid: 946c4b499314d6d49a5f56dcb667ddf2, type: 3}
+  - {fileID: 919132149155446097, guid: 64313707e0a075e499c83fbc261c727f, type: 3}
+  - {fileID: 919132149155446097, guid: 16ecaa7df1bed60459bf129bc308e538, type: 3}
+  - {fileID: 919132149155446097, guid: 21e12769e0a07224d933d85fbb82db9a, type: 3}
+  SmallRocks:
+  - {fileID: 919132149155446097, guid: a1abab85833e95c42a0c0553574290a0, type: 3}
+  - {fileID: 919132149155446097, guid: b74aa4da279345a488a40dbac8e7dd70, type: 3}
+  - {fileID: 919132149155446097, guid: c169e075383c00d46b67767791d94c49, type: 3}
+  - {fileID: 919132149155446097, guid: 8f3d119df150bc345ba907d304ca919c, type: 3}
+  - {fileID: 919132149155446097, guid: 2de44d69639ff8e44bf5b265c69cf508, type: 3}
+  Hills:
+  - {fileID: 919132149155446097, guid: 9be0108ffac8b184d9c0f917dc5574a8, type: 3}
+  - {fileID: 919132149155446097, guid: 9270e8d3c951fbb46a78aa4d00d08826, type: 3}
+  - {fileID: 919132149155446097, guid: be16bc0513c239547af59b9a1cbea868, type: 3}

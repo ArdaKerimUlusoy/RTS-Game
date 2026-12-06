@@ -40,8 +40,9 @@ namespace RTS.Gameplay
 
             TextMesh tm = go.AddComponent<TextMesh>();
             tm.text = initialText;
-            tm.fontSize = 48;
-            tm.characterSize = characterSize;
+            // High glyph resolution + proportionally smaller characterSize = same size, much crisper text
+            tm.fontSize = 128;
+            tm.characterSize = characterSize * (48f / 128f);
             tm.anchor = TextAnchor.LowerCenter;
             tm.alignment = TextAlignment.Center;
             tm.fontStyle = FontStyle.Bold;

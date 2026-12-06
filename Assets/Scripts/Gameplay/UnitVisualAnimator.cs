@@ -30,6 +30,16 @@ namespace RTS.Gameplay
         private UnitModelBuilder.Parts _riderParts;
         private bool _modelsBuilt;
 
+        // KayKit skinned characters (Knight / Ranger / Barbarian / Rogue_Hooded) + Animator
+        private bool _kayKit;
+        private readonly Animator[] _kkAnim = new Animator[4];      // 0 Vanguard, 1 Ranger, 2 Raider, 3 Scout
+        private readonly GameObject[] _kkModel = new GameObject[4];
+        private int _kkActive = -1;
+        private static readonly int HashSpeed = Animator.StringToHash("Speed");
+        private static readonly int HashMoveMul = Animator.StringToHash("MoveMul");
+        private static readonly int HashAttack = Animator.StringToHash("Attack");
+        private static readonly int HashHit = Animator.StringToHash("Hit");
+
         // Floating role badge (team disc + white role icon) — readable from max zoom
         private Transform _badge;
         private Renderer _badgeBgR;
@@ -112,6 +122,14 @@ namespace RTS.Gameplay
 
             System.Collections.Generic.List<Renderer> team = new System.Collections.Generic.List<Renderer>();
 
+            KayKitArtLibrary lib = KayKitArtLibrary.Instance;
+            if (lib != null && lib.HasCharacters)
+            {
+                BuildKayKitModels(unit, lib, team);
+                FinishModels(unit, team);
+                return;
+            }
+
             if (_roots[0] != null)
             {
                 UnitModelBuilder.HideOldPrimitives(_roots[0]);
@@ -139,6 +157,11 @@ namespace RTS.Gameplay
                 _capeBase = _cape.localRotation;
             }
 
+            FinishModels(unit, team);
+        }
+
+        private void FinishModels(NetworkUnit unit, System.Collections.Generic.List<Renderer> team)
+        {
             // Keep the scout pennant team-coloured
             if (unit.ScoutBeaconRoot != null)
             {
@@ -152,6 +175,99 @@ namespace RTS.Gameplay
                 unit.HealthBarFill.parent.localPosition = new Vector3(0f, 3.05f, 0f);
             if (unit.OverheadText != null)
                 unit.OverheadText.transform.localPosition = new Vector3(0f, 4.3f, 0f);
+        }
+
+        /// <summary>KayKit Adventurers characters on each role root, with weapons in the hand slots and a team-tinted cape/shield.</summary>
+        private void BuildKayKitModels(NetworkUnit unit, KayKitArtLibrary lib, System.Collections.Generic.List<Renderer> team)
+        {
+            _kayKit = true;
+            if (_roots[0] != null)
+                _kkModel[0] = SpawnCharacter(0, _roots[0], lib.Knight, lib.VanguardController, 2.35f, lib, team,
+                    lib.Sword1H, lib.ShieldTeam, "Knight_Cape");
+            if (_roots[1] != null)
+                _kkModel[1] = SpawnCharacter(1, _roots[1], lib.Ranger, lib.RangerController, 2.3f, lib, team,
+                    null, lib.Bow, "Ranger_Cape");
+            if (_roots[2] != null)
+            {
+                _kkModel[2] = SpawnCharacter(2, _roots[2], lib.Barbarian, lib.RaiderController, 2.45f, lib, team,
+                    lib.Axe1H, lib.ShieldRoundTeam, null);
+                _kkModel[3] = SpawnCharacter(3, _roots[2], lib.RogueHooded, lib.ScoutController, 2.25f, lib, team,
+                    lib.Dagger, lib.Dagger, "RogueHooded_Cape");
+            }
+            for (int i = 0; i < 3; i++)
+                if (_roots[i] != null) KayKitSkin.HidePrimitives(_roots[i]);
+        }
+
+        private GameObject SpawnCharacter(int slot, Transform root, GameObject prefab, RuntimeAnimatorController ctrl, float height,
+            KayKitArtLibrary lib, System.Collections.Generic.List<Renderer> team, GameObject rightHand, GameObject leftHand, string capeName)
+        {
+            if (prefab == null) return null;
+            GameObject go = KayKitSkin.Spawn(prefab, root, Vector3.zero, 0f, height, KayKitSkin.Fit.Height, "KayKit_" + prefab.name);
+            if (go == null) return null;
+
+            // Make sure the character faces the unit's forward (+Z): toes point forward from the feet
+            Transform foot = KayKitSkin.FindDeep(go.transform, "foot.l"), toes = KayKitSkin.FindDeep(go.transform, "toes.l");
+            if (foot != null && toes != null)
+            {
+                Vector3 f = root.InverseTransformDirection(toes.position - foot.position);
+                f.y = 0f;
+                if (f.sqrMagnitude > 1e-6f)
+                    go.transform.localRotation = Quaternion.Euler(0f, Vector3.SignedAngle(f, Vector3.forward, Vector3.up), 0f) * go.transform.localRotation;
+            }
+
+            System.Collections.Generic.List<Renderer> tint = new System.Collections.Generic.List<Renderer>();
+            Renderer[] r = KayKitSkin.AttachToSlot(rightHand, go.transform, "handslot.r");
+            Renderer[] l = KayKitSkin.AttachToSlot(leftHand, go.transform, "handslot.l");
+            // Shields with a "_color" variant carry the team colour
+            if (leftHand != null && (leftHand == lib.ShieldTeam || leftHand == lib.ShieldRoundTeam)) tint.AddRange(l);
+
+            Transform cape = string.IsNullOrEmpty(capeName) ? null : KayKitSkin.FindDeep(go.transform, capeName);
+            if (cape != null)
+            {
+                Renderer cr = cape.GetComponent<Renderer>();
+                if (cr != null) tint.Add(cr);
+            }
+            KayKitSkin.UseTeamMaterial(tint, lib.TeamMaterial);
+            team.AddRange(tint);
+
+            Renderer[] all = go.GetComponentsInChildren<Renderer>(true);
+            for (int i = 0; i < all.Length; i++)
+            {
+                all[i].receiveShadows = false;
+                if (all[i] is SkinnedMeshRenderer smr) smr.updateWhenOffscreen = false;
+            }
+
+            Animator anim = go.GetComponent<Animator>();
+            if (anim == null) anim = go.AddComponent<Animator>();
+            anim.runtimeAnimatorController = ctrl;
+            anim.applyRootMotion = false;
+            anim.cullingMode = AnimatorCullingMode.CullUpdateTransforms;
+            _kkAnim[slot] = anim;
+            return go;
+        }
+
+        private int KayKitSlot()
+        {
+            if (_unit == null) return 0;
+            if (_unit.IsScout.Value) return 3;
+            return Mathf.Clamp((int)_unit.Role, 0, 2);
+        }
+
+        private void RefreshKayKitVariant()
+        {
+            if (!_kayKit) return;
+            bool scout = _unit != null && _unit.IsScout.Value;
+            if (_kkModel[2] != null) _kkModel[2].SetActive(!scout);
+            if (_kkModel[3] != null) _kkModel[3].SetActive(scout);
+            _kkActive = KayKitSlot();
+        }
+
+        private Animator ActiveKayKitAnimator()
+        {
+            if (!_kayKit) return null;
+            int s = KayKitSlot();
+            Animator a = _kkAnim[s];
+            return a != null && a.isActiveAndEnabled ? a : null;
         }
 
         private void CreateBadge()
@@ -271,6 +387,10 @@ namespace RTS.Gameplay
         {
             if (_unit == null) return;
             _teamColor = RTSTeamColors.GetColor(_unit.OwnerTeamId.Value);
+            RefreshKayKitVariant();
+            if (_unit.TeamRenderers != null && _kayKit)
+                for (int i = 0; i < _unit.TeamRenderers.Length; i++)
+                    if (_unit.TeamRenderers[i] != null) RTSTeamColors.ApplyColor(_unit.TeamRenderers[i], _teamColor);
             if (_footDiscR != null)
             {
                 Color c = new Color(_teamColor.r, _teamColor.g, _teamColor.b, 0.6f);
@@ -278,7 +398,7 @@ namespace RTS.Gameplay
                 _mpb.SetColor("_Color", c);
                 _mpb.SetColor("_BaseColor", c);
                 _footDiscR.SetPropertyBlock(_mpb);
-                float d = ActiveIndex() == 2 ? 2.8f : 2.0f;
+                float d = ActiveIndex() == 2 && !_kayKit ? 2.8f : 2.0f;
                 _footDisc.localScale = new Vector3(d, d, 1f);
             }
             _flashApplied = false;
@@ -315,6 +435,8 @@ namespace RTS.Gameplay
             d.y = 0f;
             _attackDir = d.sqrMagnitude > 0.001f ? d.normalized : transform.forward;
             _attackT = 0f;
+            Animator a = ActiveKayKitAnimator();
+            if (a != null) { a.ResetTrigger(HashHit); a.SetTrigger(HashAttack); }
         }
 
         public void PlayHit(Vector3 attackerPos, float strength, bool blocked)
@@ -324,6 +446,8 @@ namespace RTS.Gameplay
             _hitDir = d.sqrMagnitude > 0.001f ? d.normalized : -transform.forward;
             _hitStrength = blocked ? 0.45f : strength;
             _hitT = 0f;
+            Animator a = ActiveKayKitAnimator();
+            if (a != null && !blocked && _attackT >= AttackDur) a.SetTrigger(HashHit);
             if (blocked) _wallFlash = 1f;
             else _flash = 1f;
         }
@@ -359,7 +483,18 @@ namespace RTS.Gameplay
             Vector3 pos = Vector3.zero;
             float pitch = 0f, roll = 0f;
 
-            if (mount)
+            if (_kayKit)
+            {
+                // Skeletal animation does the walking: just drive the Animator
+                if (_kkActive != KayKitSlot()) RefreshKayKitVariant();
+                Animator ka = ActiveKayKitAnimator();
+                if (ka != null)
+                {
+                    ka.SetFloat(HashSpeed, _speed, 0.08f, dt);
+                    ka.SetFloat(HashMoveMul, Mathf.Clamp(_speed / 6.5f, 1f, 1.8f));
+                }
+            }
+            else if (mount)
             {
                 pos.y += Mathf.Abs(Mathf.Sin(cyc * 0.5f)) * 0.32f * move;
                 pitch += Mathf.Sin(cyc) * 6f * move + 4f * move;
@@ -372,7 +507,7 @@ namespace RTS.Gameplay
                 pitch += 5f * move;
             }
             // Idle breathing
-            pos.y += Mathf.Sin(Time.time * 2.1f + _idleSeed) * 0.025f * (1f - move);
+            if (!_kayKit) pos.y += Mathf.Sin(Time.time * 2.1f + _idleSeed) * 0.025f * (1f - move);
 
             // --- Attack lunge / recoil
             float attackK = 0f;
@@ -391,8 +526,8 @@ namespace RTS.Gameplay
                 }
                 else
                 {
-                    pos += localDir * (mount ? 0.8f : 0.55f) * attackK;
-                    pitch += (mount ? 6f : 11f) * attackK;
+                    pos += localDir * (mount ? 0.8f : 0.55f) * attackK * (_kayKit ? 0.5f : 1f);
+                    if (!_kayKit) pitch += (mount ? 6f : 11f) * attackK;
                 }
                 UpdateWeaponSwing(idx, a);
             }

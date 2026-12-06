@@ -110,6 +110,9 @@ namespace RTS.EditorTools
                 terrainData, terrainMat, oceanWater, shallowWater, winterIce, cliffRock, stoneBridge, trunkMat, foliageMat,
                 unitPrefab, thPrefab, yurtPrefab, campPrefab, hearthPrefab, towerPrefab, nodePrefab, subPrefab);
 
+            // 4. KayKit art pass (trees, cliff rocks, mountain ridges) — visual only, after the NavMesh bake
+            KayKitArtInstaller.DressActiveScene();
+
             EditorPrefs.SetString(BuilderStampKey, CurrentStamp);
             EditorSceneManager.MarkSceneDirty(SceneManager.GetActiveScene());
             EditorSceneManager.SaveOpenScenes();

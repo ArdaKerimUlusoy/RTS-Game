@@ -100,6 +100,8 @@ namespace RTS.Gameplay
                 if (next && !_lastOutpostVisible)
                 {
                     _lastOutpostVisible = true;
+                    KayKitArtLibrary kk = KayKitArtLibrary.Instance;
+                    if (kk != null) KayKitWorldSkins.ApplyOutpost(this, kk);
                     ColorOutpostRenderers();
                     TweenJuice.PlayPopIn(OutpostVisualRoot, 0.38f);
                 }
@@ -212,7 +214,10 @@ namespace RTS.Gameplay
             Renderer[] outpostRenderers = OutpostVisualRoot.GetComponentsInChildren<Renderer>(true);
             Color teamCol = RTSTeamColors.GetColor(OwnerPlayerId.Value);
             for (int i = 0; i < outpostRenderers.Length; i++)
+            {
+                if (KayKitSkin.IsSkin(outpostRenderers[i])) continue; // KayKit outposts are already team-coloured models
                 RTSTeamColors.ApplyColor(outpostRenderers[i], teamCol);
+            }
         }
 
         private void RefreshOverheadLabel()
@@ -257,6 +262,7 @@ namespace RTS.Gameplay
 
         public void RefreshVisuals()
         {
+            KayKitWorldSkins.ApplyResourceNode(this);
             if (FoodVisualRoot != null) FoodVisualRoot.SetActive(Type == ResourceType.Food);
             if (TimberVisualRoot != null) TimberVisualRoot.SetActive(Type == ResourceType.Timber);
             if (GoldCoalVisualRoot != null) GoldCoalVisualRoot.SetActive(Type == ResourceType.GoldCoal);

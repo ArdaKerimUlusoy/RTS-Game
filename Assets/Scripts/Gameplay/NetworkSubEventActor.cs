@@ -30,8 +30,9 @@ namespace RTS.Gameplay
             else
                 transform.position = SyncedPos.Value;
 
-            EventType.OnValueChanged += (_, __) => ApplySubEventColor();
+            EventType.OnValueChanged += (_, __) => { ApplySubEventColor(); KayKitWorldSkins.ApplySubEvent(this); };
             ApplySubEventColor();
+            KayKitWorldSkins.ApplySubEvent(this);
             TweenJuice.PlayPopIn(gameObject, 0.48f);
         }
 

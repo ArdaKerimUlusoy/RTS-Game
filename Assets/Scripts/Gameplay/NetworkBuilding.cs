@@ -624,6 +624,7 @@ namespace RTS.Gameplay
 
         public void RefreshTeamColors()
         {
+            KayKitWorldSkins.ApplyBuilding(this);
             Color col = RTSTeamColors.GetColor(OwnerTeamId.Value);
             if (TeamColoredRenderers != null)
             {

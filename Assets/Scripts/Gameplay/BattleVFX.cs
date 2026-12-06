@@ -859,7 +859,8 @@ namespace RTS.Gameplay
                 go.transform.SetParent(transform, false);
                 TextMesh tm = go.AddComponent<TextMesh>();
                 tm.font = _font;
-                tm.fontSize = 64;
+                tm.fontSize = 128;
+                tm.characterSize = 0.5f;
                 tm.anchor = TextAnchor.MiddleCenter;
                 tm.alignment = TextAlignment.Center;
                 tm.richText = true;
@@ -960,7 +961,8 @@ namespace RTS.Gameplay
             lbl.transform.SetParent(transform, false);
             TextMesh tm = lbl.AddComponent<TextMesh>();
             tm.font = _font;
-            tm.fontSize = 64;
+            tm.fontSize = 128;
+            tm.characterSize = 0.5f;
             tm.anchor = TextAnchor.LowerCenter;
             tm.alignment = TextAlignment.Center;
             tm.fontStyle = FontStyle.Bold;
