@@ -56,10 +56,11 @@ namespace RTS.Gameplay
 
         private float _targetWaterY = -0.6f;
         private float _targetRiverY = RiverWaterSurfaceY;
-        private ClimatePhase _visualPhase = ClimatePhase.ScoutSetup;
+        private ClimatePhase _visualPhase = (ClimatePhase)(-1);
         private bool _riverHasLiquidWater = true;
         private bool _iceActive;
         private bool _avalancheActive;
+        private Material _hexTerrainRuntimeMat;
 
         // Runtime NavMesh refresh state
         private NavMeshData _runtimeNavMeshData;
@@ -76,7 +77,58 @@ namespace RTS.Gameplay
             if (SculptedTerrain == null)
                 SculptedTerrain = GetComponentInChildren<Terrain>();
 
+            UpgradeHexTerrainShader();
             EnsureRuntimeNavMeshSetup();
+        }
+
+        /// <summary>
+        /// Upgrades the KayKit hex terrain chunks to our custom RTS/HexTerrain shader so hex grid lines,
+        /// cliff-side procedural AO, shoreline wetness, and atmospheric haze render crisply.
+        /// </summary>
+        private void UpgradeHexTerrainShader()
+        {
+            Shader hexShader = Shader.Find("RTS/HexTerrain");
+            if (hexShader == null) return;
+
+            Transform hexRoot = null;
+            Transform[] all = FindObjectsByType<Transform>(FindObjectsSortMode.None);
+            for (int i = 0; i < all.Length; i++)
+            {
+                if (all[i].name.StartsWith("KayKitHexTerrain"))
+                {
+                    hexRoot = all[i];
+                    break;
+                }
+            }
+            if (hexRoot == null) return;
+
+            MeshRenderer[] renderers = hexRoot.GetComponentsInChildren<MeshRenderer>(true);
+            if (renderers == null || renderers.Length == 0) return;
+
+            Material srcMat = renderers[0].sharedMaterial;
+            _hexTerrainRuntimeMat = new Material(hexShader);
+            _hexTerrainRuntimeMat.name = "RTS_HexTerrain_Runtime";
+            if (srcMat != null)
+            {
+                if (srcMat.HasProperty("_BaseMap") && srcMat.GetTexture("_BaseMap") != null)
+                    _hexTerrainRuntimeMat.SetTexture("_BaseMap", srcMat.GetTexture("_BaseMap"));
+                else if (srcMat.mainTexture != null)
+                    _hexTerrainRuntimeMat.SetTexture("_BaseMap", srcMat.mainTexture);
+            }
+
+            Vector3 origin = SculptedTerrain != null ? SculptedTerrain.transform.position : new Vector3(-250f, 0f, -250f);
+            _hexTerrainRuntimeMat.SetFloat("_HexWidth", 4.0f);
+            _hexTerrainRuntimeMat.SetVector("_HexOrigin", new Vector4(origin.x, origin.z, 0f, 0f));
+            _hexTerrainRuntimeMat.SetFloat("_GridLineWidth", 0.045f);
+            _hexTerrainRuntimeMat.SetFloat("_GridStrength", 0.55f);
+            _hexTerrainRuntimeMat.SetColor("_GridColor", new Color(0.05f, 0.07f, 0.08f, 1f));
+            _hexTerrainRuntimeMat.SetFloat("_EdgeHighlight", 0.12f);
+            _hexTerrainRuntimeMat.SetFloat("_SideAOStrength", 0.58f);
+            _hexTerrainRuntimeMat.SetFloat("_TileVariation", 0.05f);
+            _hexTerrainRuntimeMat.SetFloat("_WaterLevel", CurrentWaterY);
+
+            for (int i = 0; i < renderers.Length; i++)
+                renderers[i].sharedMaterial = _hexTerrainRuntimeMat;
         }
 
         private void OnDestroy()
@@ -141,8 +193,11 @@ namespace RTS.Gameplay
                     RiverWaterVolume = go.AddComponent<NavMeshModifierVolume>();
                 RiverWaterVolume.area = 1; // Not Walkable
             }
-            RiverWaterVolume.center = new Vector3(0f, (RiverBlockerTopY - 6.0f) * 0.5f, 0f);
-            RiverWaterVolume.size = new Vector3(124f, RiverBlockerTopY + 6.0f, 404f);
+            // Carve deep river gorge & central lake up to 1.38m (0.30m below Shallow Fords at 1.68m)
+            // so NavMesh paths stay safely back from drownable riverbank edges.
+            float riverNavTop = 1.38f;
+            RiverWaterVolume.center = new Vector3(0f, (riverNavTop - 6.0f) * 0.5f, 0f);
+            RiverWaterVolume.size = new Vector3(124f, riverNavTop + 6.0f, 404f);
 
             // Clone NavMeshData for runtime so Play Mode seasonal rebuilds never mutate Editor scene data
             if (IslandNavSurface.navMeshData != null)
@@ -429,16 +484,15 @@ namespace RTS.Gameplay
         public bool IsPositionSubmerged(Vector3 worldPos)
         {
             float surfaceY = SampleWalkableSurfaceY(worldPos);
-            // 1. Ocean / Rising Sea / Flood Submersion
-            if (surfaceY < CurrentWaterY - 0.15f)
+            // 1. Ocean / Rising Sea / Flood Submersion (0.32m grace so grazing a beach edge never drowns units)
+            if (surfaceY < CurrentWaterY - 0.32f)
                 return true;
 
             // 2. Deep River & Central Lake Liquid Water (Temperate / FloodRetreat):
-            // If units were fighting in the dry riverbed during Drought or on Frozen Ice during Winter
-            // and liquid river water returns, deep basin (< 1.18m) is submerged water!
+            // Only drown if actually inside deep water (< 0.92m), never on a dry riverbank slope (~1.15m)!
             if (_riverHasLiquidWater && !_iceActive && IsInsideRiverOrLakeBasinXZ(worldPos))
             {
-                if (surfaceY < RiverBlockerTopY && CurrentRiverY > surfaceY + 0.15f)
+                if (surfaceY < 0.92f && CurrentRiverY > surfaceY + 0.30f)
                     return true;
             }
             return false;
@@ -464,9 +518,9 @@ namespace RTS.Gameplay
 
         private float ConfigureVolumesForClimate(ClimatePhase phase, int permanentWaterTier, float targetWaterHeight)
         {
-            // Ocean cutoff: blocks -3.4m ocean floor at Tier 0 (+0.12m), Shore (1.0m) at Tier 1 (1.40m),
-            // Valleys/Fords (3.2m) in Flood/Tier 2 (4.12m), and Plateaus (8.4m) in Final Flood Tier 3 (9.12m)
-            float oceanCutoffY = Mathf.Max(0.12f, targetWaterHeight - 0.08f);
+            // Ocean cutoff: keep a +0.18m safety margin above water level so NavMesh never hugs drownable shorelines
+            // (Tier 0 water is -0.6m -> cutoff 0.38m keeps 1.0m beaches walkable while carving the sea slope cleanly).
+            float oceanCutoffY = Mathf.Max(0.38f, targetWaterHeight + 0.18f);
             if (OceanSubmersionVolume != null)
             {
                 OceanSubmersionVolume.center = new Vector3(0f, (oceanCutoffY - 12.0f) * 0.5f, 0f);
@@ -584,36 +638,66 @@ namespace RTS.Gameplay
 
         private void UpdateSeasonalAtmosphereAndTrees(ClimatePhase phase)
         {
-            Color sunColor = new Color(0.98f, 0.95f, 0.88f);
-            float sunIntensity = 0.95f;
+            Color sunColor = new Color(1.0f, 0.94f, 0.82f);
+            float sunIntensity = 1.25f;
+            Color skyColor = new Color(0.54f, 0.70f, 0.88f);
+            Color eqColor = new Color(0.42f, 0.48f, 0.54f);
+            Color groundColor = new Color(0.18f, 0.20f, 0.22f);
+            Color fogColor = new Color(0.58f, 0.72f, 0.84f);
+            float fogDensity = 0.0014f;
+            float hazeDensity = 0.0017f;
             Color canopyColor = new Color(0.20f, 0.44f, 0.22f);
             Vector3 canopyScaleMult = Vector3.one;
 
             switch (phase)
             {
                 case ClimatePhase.Drought:
-                    sunColor = new Color(1.0f, 0.88f, 0.68f);
-                    sunIntensity = 1.05f;
+                    sunColor = new Color(1.0f, 0.84f, 0.58f);
+                    sunIntensity = 1.42f;
+                    skyColor = new Color(0.76f, 0.68f, 0.52f);
+                    eqColor = new Color(0.56f, 0.46f, 0.34f);
+                    groundColor = new Color(0.26f, 0.20f, 0.14f);
+                    fogColor = new Color(0.76f, 0.65f, 0.48f);
+                    fogDensity = 0.0018f;
+                    hazeDensity = 0.0022f;
                     canopyColor = new Color(0.62f, 0.50f, 0.22f);
                     canopyScaleMult = new Vector3(0.55f, 0.58f, 0.55f);
                     break;
 
                 case ClimatePhase.WinterFreeze:
-                    sunColor = new Color(0.80f, 0.89f, 0.98f);
-                    sunIntensity = 0.85f;
+                    sunColor = new Color(0.82f, 0.91f, 1.0f);
+                    sunIntensity = 1.05f;
+                    skyColor = new Color(0.62f, 0.76f, 0.92f);
+                    eqColor = new Color(0.48f, 0.58f, 0.70f);
+                    groundColor = new Color(0.22f, 0.28f, 0.36f);
+                    fogColor = new Color(0.68f, 0.78f, 0.88f);
+                    fogDensity = 0.0020f;
+                    hazeDensity = 0.0024f;
                     canopyColor = new Color(0.82f, 0.89f, 0.94f);
                     canopyScaleMult = new Vector3(0.95f, 1.0f, 0.95f);
                     break;
 
                 case ClimatePhase.Flood:
-                    sunColor = new Color(0.66f, 0.75f, 0.86f);
-                    sunIntensity = 0.78f;
+                    sunColor = new Color(0.68f, 0.78f, 0.92f);
+                    sunIntensity = 0.92f;
+                    skyColor = new Color(0.36f, 0.46f, 0.58f);
+                    eqColor = new Color(0.28f, 0.36f, 0.46f);
+                    groundColor = new Color(0.14f, 0.18f, 0.24f);
+                    fogColor = new Color(0.38f, 0.48f, 0.58f);
+                    fogDensity = 0.0022f;
+                    hazeDensity = 0.0026f;
                     canopyColor = new Color(0.16f, 0.36f, 0.22f);
                     break;
 
                 case ClimatePhase.FloodRetreat2x:
-                    sunColor = new Color(0.98f, 0.96f, 0.84f);
-                    sunIntensity = 1.0f;
+                    sunColor = new Color(1.0f, 0.95f, 0.78f);
+                    sunIntensity = 1.32f;
+                    skyColor = new Color(0.56f, 0.74f, 0.84f);
+                    eqColor = new Color(0.44f, 0.54f, 0.48f);
+                    groundColor = new Color(0.18f, 0.24f, 0.18f);
+                    fogColor = new Color(0.60f, 0.74f, 0.78f);
+                    fogDensity = 0.0014f;
+                    hazeDensity = 0.0016f;
                     canopyColor = new Color(0.22f, 0.58f, 0.26f);
                     canopyScaleMult = new Vector3(1.14f, 1.16f, 1.14f);
                     break;
@@ -623,6 +707,23 @@ namespace RTS.Gameplay
             {
                 DirectionalSun.color = sunColor;
                 DirectionalSun.intensity = sunIntensity;
+                DirectionalSun.shadows = LightShadows.Soft;
+            }
+
+            // Atmospheric lighting & distance fog
+            RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Trilight;
+            RenderSettings.ambientSkyColor = skyColor;
+            RenderSettings.ambientEquatorColor = eqColor;
+            RenderSettings.ambientGroundColor = groundColor;
+            RenderSettings.fog = true;
+            RenderSettings.fogMode = FogMode.ExponentialSquared;
+            RenderSettings.fogColor = fogColor;
+            RenderSettings.fogDensity = fogDensity;
+
+            if (_hexTerrainRuntimeMat != null)
+            {
+                _hexTerrainRuntimeMat.SetColor("_AtmoHazeColor", fogColor);
+                _hexTerrainRuntimeMat.SetFloat("_AtmoHazeDensity", hazeDensity);
             }
 
             // KayKit trees are textured, so they get a multiplicative seasonal tint instead of a flat colour
@@ -654,6 +755,8 @@ namespace RTS.Gameplay
         private void Update()
         {
             CurrentWaterY = Mathf.MoveTowards(CurrentWaterY, _targetWaterY, 1.35f * Time.deltaTime);
+            if (_hexTerrainRuntimeMat != null)
+                _hexTerrainRuntimeMat.SetFloat("_WaterLevel", CurrentWaterY);
             if (WaterPlane != null)
             {
                 Vector3 p = WaterPlane.position;

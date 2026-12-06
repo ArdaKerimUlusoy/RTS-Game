@@ -137,7 +137,11 @@ namespace RTS.Simulation
         public ResourceBundle OutpostCost = new ResourceBundle(0f, 40f, 10f);
         public ResourceBundle WarCampCost = new ResourceBundle(20f, 65f, 25f);
         public ResourceBundle HearthCost = new ResourceBundle(0f, 45f, 20f);
-        public ResourceBundle WatchtowerCost = new ResourceBundle(0f, 45f, 10f);
+        public ResourceBundle WatchtowerCost = new ResourceBundle(0f, 65f, 55f);
+        public int MaxWatchtowers = 3;
+        public float WatchtowerMaxDistFromTH = 42f;
+        public float WatchtowerMinSpacing = 18f;
+        public float WatchtowerBuildTime = 10f;
         public ResourceBundle LineUpgradeCost = new ResourceBundle(35f, 35f, 80f);
 
         // Unit Costs & Stats

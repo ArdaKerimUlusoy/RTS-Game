@@ -23,20 +23,24 @@ namespace RTS.Gameplay
     {
         public static MainMenuUI Instance { get; private set; }
 
-        private enum MenuScreen { Main, Online, Lan }
+        private enum MenuScreen { Main, Online, Lan, Settings }
 
         private static string s_noticeAfterReload;
 
         private Canvas _canvas;
         private GameObject _backdrop;
-        private GameObject _mainRoot, _onlineRoot, _lanRoot, _lobbyRoot, _busyRoot, _confirmRoot;
+        private GameObject _mainRoot, _onlineRoot, _lanRoot, _settingsRoot, _lobbyRoot, _busyRoot, _confirmRoot;
         private MenuScreen _screen = MenuScreen.Main;
 
         // main
-        private InputField _nameInput;
         private Text _servicesStatus;
         private Text _menuNotice;
         private float _menuNoticeTimer;
+
+        // settings
+        private Text _setMusicVal, _setSfxVal;
+        private RectTransform _setMusicFill, _setSfxFill;
+        private Button _setFullscreenBtn, _setQualityBtn, _setVectorsBtn;
 
         // online
         private InputField _sessionNameInput, _codeInput;
@@ -84,14 +88,7 @@ namespace RTS.Gameplay
         private bool _wasListening;
         private bool _leaving;
 
-        private static readonly string[] ArchetypeNames = { "Savaş Lordu", "Akıncı Beyi", "Dağlı", "Göçebe Han" };
-        private static readonly string[] ArchetypeHints =
-        {
-            "saldırgan, kalkanlı ağırlıklı",
-            "hızlı akıncı baskınları",
-            "tepe okçuları, savunma",
-            "ekonomi ve göç ustası"
-        };
+        private static readonly string[] ArchetypeNames = { "Warlord", "Outrider", "Highlander", "Nomad King" };
 
         // =====================================================================
         // LIFECYCLE
@@ -106,7 +103,7 @@ namespace RTS.Gameplay
                 es.AddComponent<EventSystem>();
                 es.AddComponent<InputSystemUIInputModule>();
             }
-            MatchLaunchConfig.LocalPlayerName = PlayerPrefs.GetString("rts_player_name", "Komutan");
+            MatchLaunchConfig.LocalPlayerName = PlayerPrefs.GetString("rts_player_name", "Oyuncu");
             Build();
             RTSMatchManager.LobbyNotice += OnLobbyNotice;
             OnlineSessions.SessionEnded += OnOnlineSessionEnded;
@@ -171,6 +168,7 @@ namespace RTS.Gameplay
             BuildMain(cgo.transform);
             BuildOnline(cgo.transform);
             BuildLan(cgo.transform);
+            BuildSettings(cgo.transform);
             BuildLobby(cgo.transform);
             BuildBusy(cgo.transform);
             BuildConfirm(cgo.transform);
@@ -202,7 +200,6 @@ namespace RTS.Gameplay
             Shadow s = t.gameObject.AddComponent<Shadow>();
             s.effectColor = new Color(0f, 0f, 0f, 0.85f);
             s.effectDistance = new Vector2(2f, -3f);
-            UISkin.Icon("Ornament", parent, "ornament", new Vector2(0f, y - size * 1.6f - 6f), new Vector2(Mathf.Min(width, 420f), 34f), new Vector2(0.5f, 1f));
         }
 
         // ---------------------------------------------------------------- MAIN
@@ -214,7 +211,6 @@ namespace RTS.Gameplay
             Stretch(_mainRoot);
             Transform c = _mainRoot.transform;
 
-            // AoE IV-style: dark fade on the left, big serif title, plain text entries that light up gold
             GameObject shade = UISkin.Node("LeftShade", c);
             Stretch(shade);
             Image sh = shade.AddComponent<Image>();
@@ -222,71 +218,53 @@ namespace RTS.Gameplay
             sh.color = sh.sprite != null ? Color.white : new Color(0f, 0f, 0f, 0.45f);
             sh.raycastTarget = false;
 
-            Text kicker = UISkin.LabelAt(c, "İKLİMİN", 30, FontStyle.Normal, TextAnchor.MiddleLeft, UISkin.Gold,
-                new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(110f, -86f), new Vector2(700f, 44f));
+            Text kicker = UISkin.LabelAt(c, "İKLİMİN", 28, FontStyle.Normal, TextAnchor.MiddleLeft, UISkin.Gold,
+                new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(110f, -92f), new Vector2(700f, 40f));
             UISkin.AsTitle(kicker);
             Text title = UISkin.LabelAt(c, "ŞEKİLLENDİRDİĞİ DÜNYA", 54, FontStyle.Normal, TextAnchor.MiddleLeft, UISkin.TextLight,
-                new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(106f, -128f), new Vector2(1000f, 76f));
+                new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(106f, -132f), new Vector2(1000f, 74f));
             UISkin.AsTitle(title);
             title.horizontalOverflow = HorizontalWrapMode.Overflow;
             Shadow ts = title.gameObject.AddComponent<Shadow>();
             ts.effectColor = new Color(0f, 0f, 0f, 0.9f);
             ts.effectDistance = new Vector2(3f, -4f);
-            Image orn = UISkin.Icon("Ornament", c, "ornament", new Vector2(110f, -214f), new Vector2(620f, 28f), new Vector2(0f, 1f));
-            ((RectTransform)orn.transform).pivot = new Vector2(0f, 0.5f);
-            UISkin.LabelAt(c, "Göçebe Ada  ·  Gerçek Zamanlı Strateji  ·  İklim Krizi", 18, FontStyle.Italic, TextAnchor.MiddleLeft, UISkin.TextMuted,
-                new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(112f, -244f), new Vector2(700f, 26f));
 
-            _menuDesc = UISkin.LabelAt(c, "", 17, FontStyle.Italic, TextAnchor.UpperLeft, new Color(0.86f, 0.82f, 0.72f),
-                new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(112f, -742f), new Vector2(620f, 50f));
+            _menuDesc = UISkin.LabelAt(c, "", 16, FontStyle.Normal, TextAnchor.UpperLeft, new Color(0.78f, 0.76f, 0.70f),
+                new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(112f, -680f), new Vector2(540f, 44f));
 
-            float y = -330f;
-            const float step = 62f;
-            UISkin.MenuItem(c, "TEK OYUNCU", "Botlara karşı oyna — lobide rakipleri, takımları ve bot kişiliklerini sen seçersin.",
+            float y = -275f;
+            const float step = 58f;
+            UISkin.MenuItem(c, "OYNA", "Yapay zekaya karşı maç başlat.",
                 new Vector2(110f, y), () => StartLocal(LaunchMode.LocalVsBots), _menuDesc, 32);
-            UISkin.MenuItem(c, "ÇEVRİMİÇİ", "Unity sunucuları (Relay + Lobby) üzerinden oyun kur ya da kodla arkadaşına katıl.",
+            UISkin.MenuItem(c, "ÇEVRİMİÇİ", "Oyun kur veya kodla katıl.",
                 new Vector2(110f, y - step), () => ShowScreen(MenuScreen.Online), _menuDesc, 32);
-            UISkin.MenuItem(c, "YEREL AĞ", "Aynı ağdaki bilgisayarla IP adresi üzerinden oyna.",
+            UISkin.MenuItem(c, "YEREL AĞ", "IP adresi ile yerel ağda oyna.",
                 new Vector2(110f, y - step * 2f), () => ShowScreen(MenuScreen.Lan), _menuDesc, 32);
-            UISkin.MenuItem(c, "YAPAY ZEKALARI İZLE", "Dört yapay zeka kişiliği birbirine karşı — sunum / izleyici modu.",
-                new Vector2(110f, y - step * 3f), () => StartLocal(LaunchMode.WatchAI), _menuDesc, 32);
-            UISkin.MenuItem(c, "DENGE TESTİ", "400 maçlık Monte Carlo simülasyonuyla ekonomi ve ordu dengesi raporu.",
-                new Vector2(110f, y - step * 4f), () => { if (NorthgardHUD.Instance != null) NorthgardHUD.Instance.ShowMonteCarlo(); }, _menuDesc, 26);
+            UISkin.MenuItem(c, "İZLEYİCİ MODU", "Dört yapay zekanın savaşını izle.",
+                new Vector2(110f, y - step * 3f), () => StartLocal(LaunchMode.WatchAI), _menuDesc, 30);
+            UISkin.MenuItem(c, "AYARLAR", "Ses, ekran ve oyun ayarları.",
+                new Vector2(110f, y - step * 4f), () => ShowScreen(MenuScreen.Settings), _menuDesc, 28);
             UISkin.MenuItem(c, "ÇIKIŞ", "Oyunu kapat.", new Vector2(110f, y - step * 5f - 6f), QuitGame, _menuDesc, 26);
 
-            // Commander name + services (bottom-left)
-            Text nameLbl = UISkin.LabelAt(c, "KOMUTAN ADI", 14, FontStyle.Normal, TextAnchor.MiddleLeft, UISkin.GoldDim,
-                new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(112f, 150f), new Vector2(300f, 22f));
-            UISkin.AsTitle(nameLbl);
-            _nameInput = UISkin.Input(c, MatchLaunchConfig.LocalPlayerName, "Adını yaz...", new Vector2(110f, 104f), new Vector2(380f, 44f), 16,
-                new Vector2(0f, 0f));
-            ((RectTransform)_nameInput.transform).pivot = new Vector2(0f, 0.5f);
-            _nameInput.onEndEdit.AddListener(v =>
-            {
-                MatchLaunchConfig.LocalPlayerName = string.IsNullOrWhiteSpace(v) ? "Komutan" : v.Trim();
-                PlayerPrefs.SetString("rts_player_name", MatchLaunchConfig.LocalPlayerName);
-            });
-            _servicesStatus = UISkin.LabelAt(c, "", 13, FontStyle.Normal, TextAnchor.MiddleLeft, UISkin.TextMuted,
-                new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(112f, 56f), new Vector2(600f, 22f));
+            // Minimal online status dot only (bottom-left)
+            _servicesStatus = UISkin.LabelAt(c, "", 16, FontStyle.Normal, TextAnchor.MiddleLeft, UISkin.TextMuted,
+                new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(24f, 22f), new Vector2(30f, 24f));
 
-            // "How to play" card (bottom-right)
+            // Compact "How to play" card (bottom-right)
             Image info = UISkin.Panel("HowToPlay", c, "frame_wood", Color.white, raycast: true);
-            UISkin.Rect(info.gameObject, new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(-70f, 84f), new Vector2(520f, 250f));
-            Text ht = UISkin.LabelAt(info.transform, "NASIL OYNANIR?", 22, FontStyle.Normal, TextAnchor.MiddleLeft, UISkin.Gold,
-                new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(30f, -20f), new Vector2(460f, 32f));
+            UISkin.Rect(info.gameObject, new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(-48f, 44f), new Vector2(460f, 220f));
+            Text ht = UISkin.LabelAt(info.transform, "NASIL OYNANIR", 19, FontStyle.Normal, TextAnchor.MiddleLeft, UISkin.Gold,
+                new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(24f, -18f), new Vector2(410f, 28f));
             UISkin.AsTitle(ht);
             Text it = UISkin.LabelAt(info.transform,
                 "<color=#E9CB8B>1</color>  Askerlerinle kaynak noktalarında durup <b>bölge ele geçir</b>.\n" +
                 "<color=#E9CB8B>2</color>  Bölgeye <b>Kaynak Kampı</b> kur → Erzak, Odun, Altın akar.\n" +
-                "<color=#E9CB8B>3</color>  Gelirle <b>Kalkanlı · Okçu · Akıncı</b> yetiştir.\n" +
+                "<color=#E9CB8B>3</color>  Gelirle <b>Kalkanlı, Okçu, Akıncı</b> yetiştir.\n" +
                 "<color=#E9CB8B>4</color>  Kuraklık, Kış ve Sel haritayı değiştirir — kampını taşı!\n\n" +
-                "<i>Rakip takımın bütün Ana Kamplarını yıkan kazanır.</i>",
-                16, FontStyle.Normal, TextAnchor.UpperLeft, UISkin.TextLight, new Vector2(0f, 1f), new Vector2(0f, 1f),
-                new Vector2(30f, -62f), new Vector2(460f, 220f));
+                "<color=#A8A296><i>Rakibin tüm Ana Kamplarını yıkan kazanır.</i></color>",
+                15, FontStyle.Normal, TextAnchor.UpperLeft, UISkin.TextLight, new Vector2(0f, 1f), new Vector2(0f, 1f),
+                new Vector2(24f, -54f), new Vector2(412f, 160f));
             it.lineSpacing = 1.12f;
-
-            UISkin.LabelAt(c, "Arayüz ikonları: game-icons.net (CC BY 3.0)  ·  Yazı tipleri: Cinzel, Source Sans 3 (OFL)", 11, FontStyle.Normal,
-                TextAnchor.MiddleRight, new Color(0.55f, 0.53f, 0.5f), new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(-20f, 18f), new Vector2(800f, 18f));
 
             _menuNotice = UISkin.LabelAt(c, "", 18, FontStyle.Bold, TextAnchor.MiddleCenter, new Color(1f, 0.6f, 0.45f),
                 new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(160f, -40f), new Vector2(900f, 40f));
@@ -338,7 +316,7 @@ namespace RTS.Gameplay
             // Right: browser
             Image br = UISkin.Panel("BrowserCard", c, "frame_parchment", Color.white);
             UISkin.Rect(br.gameObject, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-40f, -170f), new Vector2(580f, 460f));
-            UISkin.AsTitle(UISkin.LabelAt(br.transform, "AÇIK OYUNLAR", 22, FontStyle.Bold, TextAnchor.MiddleLeft, new Color(0.3f, 0.18f, 0.06f),
+            UISkin.AsTitle(UISkin.LabelAt(br.transform, "AÇIK OYUNLAR", 22, FontStyle.Bold, TextAnchor.MiddleLeft, UISkin.Gold,
                 new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(24f, -20f), new Vector2(300f, 30f), outline: false));
             Button rb = UISkin.Button(br.transform, "Yenile", new Vector2(-20f, -36f), new Vector2(130f, 40f), RefreshBrowser, fontSize: 15,
                 anchor: new Vector2(1f, 1f));
@@ -381,6 +359,115 @@ namespace RTS.Gameplay
                 anchor: new Vector2(0.5f, 0f));
         }
 
+        // ---------------------------------------------------------------- SETTINGS
+        private void BuildSettings(Transform root)
+        {
+            _settingsRoot = UISkin.Node("SettingsMenu", root);
+            Stretch(_settingsRoot);
+            Image p = CenterPanel("SettingsPanel", _settingsRoot.transform, "frame_wood", Vector2.zero, new Vector2(680f, 520f));
+            Transform c = p.transform;
+            Title(c, "AYARLAR", 34, -26f, 500f);
+
+            // Row 1: Music volume
+            BuildVolumeRow(c, "Müzik Sesi", -122f,
+                () => RTSAudioManager.Instance != null ? RTSAudioManager.Instance.MusicVolume : 0.28f,
+                v => { if (RTSAudioManager.Instance != null) RTSAudioManager.Instance.SetMusicVolume(v); RefreshSettingsUI(); },
+                out _setMusicVal, out _setMusicFill);
+
+            // Row 2: SFX volume
+            BuildVolumeRow(c, "Efekt Sesi", -192f,
+                () => RTSAudioManager.Instance != null ? RTSAudioManager.Instance.SfxVolume : 0.50f,
+                v => { if (RTSAudioManager.Instance != null) RTSAudioManager.Instance.SetSfxVolume(v); RefreshSettingsUI(); },
+                out _setSfxVal, out _setSfxFill);
+
+            // Row 3: Fullscreen
+            UISkin.LabelAt(c, "Tam Ekran", 17, FontStyle.Bold, TextAnchor.MiddleLeft, UISkin.TextLight,
+                new Vector2(0f, 1f), new Vector2(0f, 0.5f), new Vector2(54f, -268f), new Vector2(240f, 32f));
+            _setFullscreenBtn = UISkin.Button(c, "AÇIK", new Vector2(-54f, -268f), new Vector2(210f, 40f), () =>
+            {
+                Screen.fullScreen = !Screen.fullScreen;
+                RefreshSettingsUI();
+            }, fontSize: 15, anchor: new Vector2(1f, 1f));
+            ((RectTransform)_setFullscreenBtn.transform).pivot = new Vector2(1f, 0.5f);
+
+            // Row 4: Quality
+            UISkin.LabelAt(c, "Grafik Kalitesi", 17, FontStyle.Bold, TextAnchor.MiddleLeft, UISkin.TextLight,
+                new Vector2(0f, 1f), new Vector2(0f, 0.5f), new Vector2(54f, -330f), new Vector2(240f, 32f));
+            _setQualityBtn = UISkin.Button(c, "Yüksek", new Vector2(-54f, -330f), new Vector2(210f, 40f), () =>
+            {
+                int count = Mathf.Max(1, QualitySettings.names.Length);
+                QualitySettings.SetQualityLevel((QualitySettings.GetQualityLevel() + 1) % count, true);
+                RefreshSettingsUI();
+            }, fontSize: 15, anchor: new Vector2(1f, 1f));
+            ((RectTransform)_setQualityBtn.transform).pivot = new Vector2(1f, 0.5f);
+
+            // Row 5: Tactical vectors
+            UISkin.LabelAt(c, "Taktik Okları", 17, FontStyle.Bold, TextAnchor.MiddleLeft, UISkin.TextLight,
+                new Vector2(0f, 1f), new Vector2(0f, 0.5f), new Vector2(54f, -392f), new Vector2(240f, 32f));
+            _setVectorsBtn = UISkin.Button(c, "AÇIK", new Vector2(-54f, -392f), new Vector2(210f, 40f), () =>
+            {
+                if (TacticalVisualDirector.Instance != null)
+                    TacticalVisualDirector.Instance.ShowTacticalVectors = !TacticalVisualDirector.Instance.ShowTacticalVectors;
+                RefreshSettingsUI();
+            }, fontSize: 15, anchor: new Vector2(1f, 1f));
+            ((RectTransform)_setVectorsBtn.transform).pivot = new Vector2(1f, 0.5f);
+
+            UISkin.Button(c, "◄  GERİ", new Vector2(0f, 44f), new Vector2(220f, 48f), () => ShowScreen(MenuScreen.Main), fontSize: 16,
+                anchor: new Vector2(0.5f, 0f));
+        }
+
+        private void BuildVolumeRow(Transform parent, string label, float y, System.Func<float> getter, System.Action<float> setter,
+                                    out Text valLabel, out RectTransform fillRect)
+        {
+            UISkin.LabelAt(parent, label, 17, FontStyle.Bold, TextAnchor.MiddleLeft, UISkin.TextLight,
+                new Vector2(0f, 1f), new Vector2(0f, 0.5f), new Vector2(54f, y), new Vector2(200f, 32f));
+
+            Button minus = UISkin.Button(parent, "−", new Vector2(-318f, y), new Vector2(40f, 36f),
+                () => setter(Mathf.Round((getter() - 0.1f) * 10f) / 10f), fontSize: 18, anchor: new Vector2(1f, 1f));
+            ((RectTransform)minus.transform).pivot = new Vector2(1f, 0.5f);
+
+            GameObject track = UISkin.Node("Track_" + label, parent);
+            UISkin.Rect(track, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 0.5f), new Vector2(-156f, y), new Vector2(150f, 12f));
+            Image ti = track.AddComponent<Image>();
+            ti.color = new Color(0.06f, 0.08f, 0.11f, 1f);
+
+            GameObject fill = UISkin.Node("Fill", track.transform);
+            RectTransform frt = UISkin.Rect(fill, new Vector2(0f, 0f), new Vector2(0f, 1f), new Vector2(0f, 0.5f), Vector2.zero, new Vector2(75f, 0f));
+            Image fi = fill.AddComponent<Image>();
+            fi.color = UISkin.Gold;
+            fillRect = frt;
+
+            Button plus = UISkin.Button(parent, "+", new Vector2(-106f, y), new Vector2(40f, 36f),
+                () => setter(Mathf.Round((getter() + 0.1f) * 10f) / 10f), fontSize: 18, anchor: new Vector2(1f, 1f));
+            ((RectTransform)plus.transform).pivot = new Vector2(1f, 0.5f);
+
+            valLabel = UISkin.LabelAt(parent, "50%", 15, FontStyle.Bold, TextAnchor.MiddleRight, UISkin.Gold,
+                new Vector2(1f, 1f), new Vector2(1f, 0.5f), new Vector2(-54f, y), new Vector2(48f, 30f));
+        }
+
+        private void RefreshSettingsUI()
+        {
+            float mv = RTSAudioManager.Instance != null ? RTSAudioManager.Instance.MusicVolume : PlayerPrefs.GetFloat("rts_music_vol", 0.28f);
+            float sv = RTSAudioManager.Instance != null ? RTSAudioManager.Instance.SfxVolume : PlayerPrefs.GetFloat("rts_sfx_vol", 0.50f);
+            if (_setMusicVal != null) _setMusicVal.text = $"{Mathf.RoundToInt(mv * 100f)}%";
+            if (_setMusicFill != null) _setMusicFill.sizeDelta = new Vector2(150f * Mathf.Clamp01(mv), 0f);
+            if (_setSfxVal != null) _setSfxVal.text = $"{Mathf.RoundToInt(sv * 100f)}%";
+            if (_setSfxFill != null) _setSfxFill.sizeDelta = new Vector2(150f * Mathf.Clamp01(sv), 0f);
+            if (_setFullscreenBtn != null) UISkin.SetButtonLabel(_setFullscreenBtn, Screen.fullScreen ? "AÇIK" : "KAPALI");
+            if (_setQualityBtn != null)
+            {
+                string[] names = QualitySettings.names;
+                int ql = QualitySettings.GetQualityLevel();
+                string qName = (names != null && ql >= 0 && ql < names.Length) ? names[ql] : ql.ToString();
+                UISkin.SetButtonLabel(_setQualityBtn, qName);
+            }
+            if (_setVectorsBtn != null)
+            {
+                bool vec = TacticalVisualDirector.Instance == null || TacticalVisualDirector.Instance.ShowTacticalVectors;
+                UISkin.SetButtonLabel(_setVectorsBtn, vec ? "AÇIK" : "KAPALI");
+            }
+        }
+
         // ---------------------------------------------------------------- LOBBY
         private void BuildLobby(Transform root)
         {
@@ -401,12 +488,16 @@ namespace RTS.Gameplay
                 OnLobbyNotice("Katılma kodu panoya kopyalandı.", false);
             }, fontSize: 15, anchor: new Vector2(1f, 1f));
             ((RectTransform)_copyCodeBtn.transform).pivot = new Vector2(1f, 0.5f);
-            UISkin.Icon("Ornament", c, "ornament", new Vector2(0f, -92f), new Vector2(1380f, 30f), new Vector2(0.5f, 1f));
+            GameObject lobRule = UISkin.Node("LobbyDivider", c);
+            UISkin.Rect(lobRule, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 0.5f), new Vector2(0f, -92f), new Vector2(1420f, 1f));
+            Image lri = lobRule.AddComponent<Image>();
+            lri.color = new Color(UISkin.Gold.r, UISkin.Gold.g, UISkin.Gold.b, 0.35f);
+            lri.raycastTarget = false;
 
             // Column headers
             Image table = UISkin.Panel("SlotTable", c, "panel_dark", Color.white);
             UISkin.Rect(table.gameObject, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(40f, -120f), new Vector2(980f, 560f));
-            string[] headers = { "OYUNCU", "TAKIM", "RENK · BAŞLANGIÇ", "DURUM" };
+            string[] headers = { "OYUNCU", "TAKIM", "RENK, BAŞLANGIÇ", "DURUM" };
             float[] hx = { 96f, 470f, 690f, 880f };
             for (int i = 0; i < headers.Length; i++)
                 UISkin.LabelAt(table.transform, headers[i], 14, FontStyle.Bold, TextAnchor.MiddleLeft, UISkin.GoldDim,
@@ -418,10 +509,9 @@ namespace RTS.Gameplay
             // Right: settings / summary
             Image side = UISkin.Panel("SettingsCard", c, "frame_parchment", Color.white);
             UISkin.Rect(side.gameObject, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-40f, -120f), new Vector2(420f, 560f));
-            Color ink = new Color(0.26f, 0.15f, 0.06f);
-            UISkin.AsTitle(UISkin.LabelAt(side.transform, "MAÇ AYARLARI", 22, FontStyle.Bold, TextAnchor.MiddleLeft, ink, new Vector2(0f, 1f), new Vector2(0f, 1f),
+            UISkin.AsTitle(UISkin.LabelAt(side.transform, "MAÇ AYARLARI", 22, FontStyle.Bold, TextAnchor.MiddleLeft, UISkin.Gold, new Vector2(0f, 1f), new Vector2(0f, 1f),
                 new Vector2(26f, -22f), new Vector2(360f, 30f), outline: false));
-            UISkin.LabelAt(side.transform, "Harita tohumu", 15, FontStyle.Bold, TextAnchor.MiddleLeft, ink, new Vector2(0f, 1f), new Vector2(0f, 1f),
+            UISkin.LabelAt(side.transform, "Harita tohumu", 15, FontStyle.Bold, TextAnchor.MiddleLeft, UISkin.TextLight, new Vector2(0f, 1f), new Vector2(0f, 1f),
                 new Vector2(26f, -66f), new Vector2(200f, 24f), outline: false);
             _seedInput = UISkin.Input(side.transform, "2026", "2026", new Vector2(-26f, -66f), new Vector2(150f, 40f), 8, new Vector2(1f, 1f));
             ((RectTransform)_seedInput.transform).pivot = new Vector2(1f, 0.5f);
@@ -431,7 +521,7 @@ namespace RTS.Gameplay
                 if (RTSMatchManager.Instance != null && int.TryParse(v, out int seed))
                     RTSMatchManager.Instance.LobbyHostSetSeedRpc(seed);
             });
-            _lobbySummary = UISkin.LabelAt(side.transform, "", 15, FontStyle.Normal, TextAnchor.UpperLeft, ink, new Vector2(0f, 1f), new Vector2(0f, 1f),
+            _lobbySummary = UISkin.LabelAt(side.transform, "", 15, FontStyle.Normal, TextAnchor.UpperLeft, UISkin.TextLight, new Vector2(0f, 1f), new Vector2(0f, 1f),
                 new Vector2(26f, -106f), new Vector2(370f, 430f), outline: false);
             _lobbySummary.lineSpacing = 1.08f;
 
@@ -514,7 +604,7 @@ namespace RTS.Gameplay
             Image dim = _busyRoot.AddComponent<Image>();
             dim.color = new Color(0f, 0f, 0f, 0.55f);
             Image p = CenterPanel("BusyCard", _busyRoot.transform, "frame_parchment", Vector2.zero, new Vector2(620f, 220f));
-            _busyText = UISkin.LabelAt(p.transform, "", 22, FontStyle.Bold, TextAnchor.MiddleCenter, new Color(0.28f, 0.16f, 0.06f),
+            _busyText = UISkin.LabelAt(p.transform, "", 22, FontStyle.Bold, TextAnchor.MiddleCenter, UISkin.TextLight,
                 new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0f, 30f), new Vector2(560f, 80f), outline: false);
             UISkin.Button(p.transform, "İptal", new Vector2(0f, -60f), new Vector2(180f, 46f), () => ReturnToMainMenu(null), fontSize: 16);
             _busyRoot.SetActive(false);
@@ -557,6 +647,7 @@ namespace RTS.Gameplay
         {
             _screen = s;
             if (s == MenuScreen.Online) RefreshBrowser();
+            if (s == MenuScreen.Settings) RefreshSettingsUI();
         }
 
         private void ShowMenuNotice(string msg)
@@ -582,10 +673,8 @@ namespace RTS.Gameplay
 
         private void CommitName()
         {
-            if (_nameInput == null) return;
-            string v = _nameInput.text;
-            MatchLaunchConfig.LocalPlayerName = string.IsNullOrWhiteSpace(v) ? "Komutan" : v.Trim();
-            PlayerPrefs.SetString("rts_player_name", MatchLaunchConfig.LocalPlayerName);
+            if (string.IsNullOrWhiteSpace(MatchLaunchConfig.LocalPlayerName))
+                MatchLaunchConfig.LocalPlayerName = "Oyuncu";
         }
 
         private void StartLocal(LaunchMode mode)
@@ -698,7 +787,7 @@ namespace RTS.Gameplay
             MatchLaunchConfig.Mode = LaunchMode.OnlineHost;
             MatchLaunchConfig.IsOnline = false;
             MatchLaunchConfig.JoinCode = "";
-            MatchLaunchConfig.SessionDisplayName = $"Yerel Ağ · Port {port}";
+            MatchLaunchConfig.SessionDisplayName = $"Yerel Ağ - Port {port}";
             ConfigureTransport(_ipInput.text.Trim(), port, true);
             PlayerPrefs.SetString("rts_lan_ip", _ipInput.text.Trim());
             if (!NetworkManager.Singleton.StartHost())
@@ -838,14 +927,15 @@ namespace RTS.Gameplay
             SetActive(_mainRoot, showMenu && _screen == MenuScreen.Main);
             SetActive(_onlineRoot, showMenu && _screen == MenuScreen.Online);
             SetActive(_lanRoot, showMenu && _screen == MenuScreen.Lan);
+            SetActive(_settingsRoot, showMenu && _screen == MenuScreen.Settings);
             SetActive(_lobbyRoot, inLobby);
             SetActive(_backdrop, !inMatch);
 
             if (showMenu && _servicesStatus != null)
             {
                 _servicesStatus.text = OnlineSessions.PackageInstalled
-                    ? "<color=#9BE38A>●</color> Unity Gaming Services hazır (Relay + Lobby)"
-                    : "<color=#FF8A6A>●</color> Çevrimiçi paket yüklenmedi — tek oyuncu / LAN çalışır";
+                    ? "<color=#4ADE80>●</color>"
+                    : "<color=#FF6B5A>●</color>";
             }
             if (_menuNoticeTimer > 0f)
             {
@@ -922,7 +1012,7 @@ namespace RTS.Gameplay
             string code = m.SessionCodeNet.Value.ToString();
             bool online = m.SessionIsOnline.Value;
 
-            _lobbyTitle.text = $"SAVAŞ LOBİSİ  <size=20><color=#C9B48A>· {m.SessionNameNet.Value}</color></size>";
+            _lobbyTitle.text = $"SAVAŞ LOBİSİ  <size=20><color=#C9B48A>- {m.SessionNameNet.Value}</color></size>";
             _lobbyCode.text = online && code.Length > 0
                 ? $"KATILMA KODU:  <color=#FFE08A><size=28>{code}</size></color>"
                 : (online ? "Kod alınıyor..." : "<color=#C9B48A>Yerel oyun</color>");
@@ -960,7 +1050,7 @@ namespace RTS.Gameplay
                         row.Name.text = $"{s.Name}" + (mine ? "  <color=#9BE38A>(Sen)</color>" : "") + (hostSeat ? "  <color=#FFD36A>(Kurucu)</color>" : "");
                         break;
                     case LobbySlotKind.AI:
-                        row.Name.text = $"<color=#C9D8FF>Bot</color> · {ArchetypeNames[Mathf.Clamp(s.Archetype, 0, 3)]}  <size=13><color=#B0A890>({ArchetypeHints[Mathf.Clamp(s.Archetype, 0, 3)]})</color></size>";
+                        row.Name.text = $"<color=#C9D8FF>Bot</color> - {ArchetypeNames[Mathf.Clamp(s.Archetype, 0, 3)]}";
                         break;
                     case LobbySlotKind.Open:
                         row.Name.text = "<color=#B0A890>Açık slot</color>";
@@ -1073,7 +1163,7 @@ namespace RTS.Gameplay
                     NetLobbySlot s = m.LobbySlots[i];
                     string who = s.Kind == (int)LobbySlotKind.Human ? s.Name.ToString() : $"Bot ({ArchetypeNames[Mathf.Clamp(s.Archetype, 0, 3)]})";
                     int fs = finalSlot[i];
-                    sb.Append($"   • {who}  <size=13>{TeamRelations.ColorName(fs)} · {TeamRelations.CornerName(fs)}</size>\n");
+                    sb.Append($"   - {who}  <size=13>({TeamRelations.ColorName(fs)}, {TeamRelations.CornerName(fs)})</size>\n");
                 }
             }
             sb.Append("\n<size=13><i>Takım arkadaşları haritada yan yana başlar; 1v1'de karşılıklı köşeler. ");

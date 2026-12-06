@@ -28,7 +28,22 @@ namespace RTS.Gameplay
         public static RTSPlayerController Instance { get; private set; }
 
         public readonly List<NetworkUnit> SelectedUnits = new List<NetworkUnit>();
+        public NetworkBuilding SelectedBuilding { get; private set; }
         public PlacementCommandMode CurrentMode = PlacementCommandMode.None;
+        public bool HasSelectedUnitsOnce { get; private set; }
+        public bool HasIssuedMoveOrderOnce { get; private set; }
+
+        /// <summary>True when units are selected and the mouse hovers an enemy unit or building (shows League-style sword icon).</summary>
+        public bool IsHoveringEnemyTarget { get; private set; }
+        public Vector2 HoveredEnemyScreenPos { get; private set; }
+        public float TargetConfirmFlashTimer { get; private set; }
+        public Vector3 TargetConfirmWorldPos { get; private set; }
+
+        public void ResetOnboardingFlags()
+        {
+            HasSelectedUnitsOnce = false;
+            HasIssuedMoveOrderOnce = false;
+        }
 
         private const float DragPixelThreshold = 6f;
         private const float DoubleClickWindow = 0.34f;
@@ -309,6 +324,12 @@ namespace RTS.Gameplay
             if (kb.rKey.wasPressedThisFrame) TryBeginPlacementMode(myTeam, PlacementCommandMode.RelocateNomadCamp);
             if (kb.vKey.wasPressedThisFrame) RTSMatchManager.Instance.SalvageLowlandOutpostsRpc(myTeam);
 
+            if (SelectedBuilding != null && !SelectedBuilding.IsSpawned)
+                SelectedBuilding = null;
+
+            if (SelectedBuilding != null && (kb.deleteKey.wasPressedThisFrame || kb.backspaceKey.wasPressedThisFrame))
+                DemolishSelectedBuilding(myTeam);
+
             if (kb.escapeKey.wasPressedThisFrame)
             {
                 if (CurrentMode != PlacementCommandMode.None)
@@ -401,13 +422,56 @@ namespace RTS.Gameplay
                     {
                         HandleSingleOrDoubleClickUnit(myTeam, mPos, additiveHeld);
                     }
+                    if (SelectedUnits.Count > 0)
+                    {
+                        HasSelectedUnitsOnce = true;
+                        RTSAudioManager.Instance?.PlayUnitSelect();
+                    }
                 }
             }
 
-            // Right Mouse: Issue Infantry Line Formation Move / Node Capture Order!
+            if (TargetConfirmFlashTimer > 0f)
+                TargetConfirmFlashTimer = Mathf.Max(0f, TargetConfirmFlashTimer - Time.unscaledDeltaTime);
+
+            // Detect hovered enemy target for League-style sword reticle when units are selected
+            IsHoveringEnemyTarget = false;
+            NetworkUnit hoveredEnemyUnit = null;
+            NetworkBuilding hoveredEnemyBld = null;
+            if (!overHUD && CurrentMode == PlacementCommandMode.None && SelectedUnits.Count > 0)
+            {
+                if (FindEnemyTargetUnderCursor(myTeam, mPos, out hoveredEnemyUnit, out hoveredEnemyBld))
+                {
+                    IsHoveringEnemyTarget = true;
+                    Vector3 wp = hoveredEnemyUnit != null
+                        ? hoveredEnemyUnit.transform.position + Vector3.up * 1.4f
+                        : hoveredEnemyBld.transform.position + Vector3.up * 2.5f;
+                    HoveredEnemyScreenPos = Camera.main != null ? (Vector2)Camera.main.WorldToScreenPoint(wp) : mPos;
+                }
+            }
+
+            // Right Mouse: Focus-Fire Enemy Target OR Issue Infantry Line Formation Move!
             if (mouse.rightButton.wasPressedThisFrame && !overHUD)
             {
-                if (TryRaycastGround(mPos, out Vector3 worldTarget))
+                if (SelectedUnits.Count > 0 && (hoveredEnemyUnit != null || hoveredEnemyBld != null))
+                {
+                    ulong[] ids = new ulong[SelectedUnits.Count];
+                    for (int i = 0; i < SelectedUnits.Count; i++)
+                        ids[i] = SelectedUnits[i].NetworkObjectId;
+
+                    bool isBld = hoveredEnemyBld != null;
+                    ulong targetId = isBld ? hoveredEnemyBld.NetworkObjectId : hoveredEnemyUnit.NetworkObjectId;
+                    Vector3 targetPos = isBld ? hoveredEnemyBld.transform.position : hoveredEnemyUnit.transform.position;
+
+                    RTSMatchManager.Instance.OrderFocusTargetRpc(myTeam, ids, targetId, isBld);
+                    HasIssuedMoveOrderOnce = true;
+                    RTSAudioManager.Instance?.PlayAttackOrder();
+
+                    TargetConfirmWorldPos = targetPos + Vector3.up * (isBld ? 2.6f : 1.5f);
+                    TargetConfirmFlashTimer = 0.65f;
+                    if (BattleVFX.Instance != null)
+                        BattleVFX.Instance.SpawnRing(targetPos, isBld ? 6.5f : 3.8f, 0.55f, new Color(1f, 0.22f, 0.18f, 0.95f));
+                }
+                else if (TryRaycastGround(mPos, out Vector3 worldTarget))
                 {
                     if (SelectedUnits.Count > 0)
                     {
@@ -416,16 +480,14 @@ namespace RTS.Gameplay
                             ids[i] = SelectedUnits[i].NetworkObjectId;
 
                         RTSMatchManager.Instance.OrderFormationMoveRpc(myTeam, ids, worldTarget);
+                        HasIssuedMoveOrderOnce = true;
+                        RTSAudioManager.Instance?.PlayMoveOrder();
 
                         if (BattleVFX.Instance != null)
                         {
                             Color tc = RTSTeamColors.GetColor(myTeam);
                             BattleVFX.Instance.SpawnRing(worldTarget, 4.2f, 0.45f, new Color(tc.r, tc.g, tc.b, 0.85f));
                         }
-                    }
-                    else if (RTSMatchManager.Instance.CurrentPhase == ClimatePhase.ScoutSetup)
-                    {
-                        RTSMatchManager.Instance.RelocateNomadCampRpc(myTeam, worldTarget);
                     }
                 }
             }
@@ -470,6 +532,7 @@ namespace RTS.Gameplay
             {
                 if (CurrentMode == PlacementCommandMode.RelocateNomadCamp) ringDiameter = 8.6f;
                 else if (CurrentMode == PlacementCommandMode.BuildWarCamp) ringDiameter = 6.2f;
+                else if (CurrentMode == PlacementCommandMode.BuildWatchtower) ringDiameter = 7.0f;
 
                 if (IslandTerrainRuntime.Instance != null)
                 {
@@ -477,6 +540,12 @@ namespace RTS.Gameplay
                     if (IslandTerrainRuntime.Instance.IsPositionSubmerged(pt))
                         valid = false;
                     else if (!NavMesh.SamplePosition(pt, out _, 4.5f, 1 << 0))
+                        valid = false;
+                }
+
+                if (valid && CurrentMode == PlacementCommandMode.BuildWatchtower && RTSMatchManager.Instance != null)
+                {
+                    if (!RTSMatchManager.Instance.ValidateWatchtowerPlacement(myTeam, pt, out _))
                         valid = false;
                 }
             }
@@ -579,8 +648,83 @@ namespace RTS.Gameplay
             {
                 _lastClickedUnit = null;
                 if (!additiveHeld)
+                {
                     ClearSelection();
+                    SelectedBuilding = FindFriendlyDemolishableUnderCursor(myTeam, screenPos);
+                    if (SelectedBuilding != null)
+                        RTSAudioManager.Instance?.PlayUIClick();
+                }
             }
+        }
+
+        public void DemolishSelectedBuilding(int myTeam)
+        {
+            if (SelectedBuilding == null || !SelectedBuilding.IsSpawned || RTSMatchManager.Instance == null) return;
+            RTSMatchManager.Instance.DemolishBuildingRpc(myTeam, SelectedBuilding.NetworkObjectId);
+            SelectedBuilding = null;
+        }
+
+        private static bool FindEnemyTargetUnderCursor(int myTeam, Vector2 screenPos, out NetworkUnit bestUnit, out NetworkBuilding bestBld)
+        {
+            bestUnit = null;
+            bestBld = null;
+            Camera cam = Camera.main;
+            if (cam == null) return false;
+
+            float bestUnitSq = 38f * 38f;
+            for (int i = 0; i < NetworkUnit.AllUnits.Count; i++)
+            {
+                NetworkUnit u = NetworkUnit.AllUnits[i];
+                if (u == null || !u.IsSpawned || !TeamRelations.AreEnemies(myTeam, u.OwnerTeamId.Value)) continue;
+                Vector3 sp = cam.WorldToScreenPoint(u.transform.position + Vector3.up * 1.1f);
+                if (sp.z < 0f) continue;
+                float dSq = (new Vector2(sp.x, sp.y) - screenPos).sqrMagnitude;
+                if (dSq < bestUnitSq)
+                {
+                    bestUnitSq = dSq;
+                    bestUnit = u;
+                }
+            }
+            if (bestUnit != null) return true;
+
+            float bestBldSq = 56f * 56f;
+            for (int i = 0; i < NetworkBuilding.AllBuildings.Count; i++)
+            {
+                NetworkBuilding b = NetworkBuilding.AllBuildings[i];
+                if (b == null || !b.IsSpawned || !TeamRelations.AreEnemies(myTeam, b.OwnerTeamId.Value)) continue;
+                Vector3 sp = cam.WorldToScreenPoint(b.transform.position + Vector3.up * 2.2f);
+                if (sp.z < 0f) continue;
+                float dSq = (new Vector2(sp.x, sp.y) - screenPos).sqrMagnitude;
+                if (dSq < bestBldSq)
+                {
+                    bestBldSq = dSq;
+                    bestBld = b;
+                }
+            }
+            return bestBld != null;
+        }
+
+        private static NetworkBuilding FindFriendlyDemolishableUnderCursor(int myTeam, Vector2 screenPos)
+        {
+            Camera cam = Camera.main;
+            if (cam == null) return null;
+            NetworkBuilding best = null;
+            float bestDistSq = 46f * 46f;
+            for (int i = 0; i < NetworkBuilding.AllBuildings.Count; i++)
+            {
+                var b = NetworkBuilding.AllBuildings[i];
+                if (b == null || !b.IsSpawned || b.OwnerTeamId.Value != myTeam) continue;
+                if (b.BType != BuildingType.Watchtower && b.BType != BuildingType.Hearth) continue;
+                Vector3 sp = cam.WorldToScreenPoint(b.transform.position + Vector3.up * 2.0f);
+                if (sp.z < 0f) continue;
+                float dSq = (new Vector2(sp.x, sp.y) - screenPos).sqrMagnitude;
+                if (dSq < bestDistSq)
+                {
+                    bestDistSq = dSq;
+                    best = b;
+                }
+            }
+            return best;
         }
 
         private void SelectAllOnScreenUnitsOfType(int myTeam, UnitType role, bool isScout, bool additive)

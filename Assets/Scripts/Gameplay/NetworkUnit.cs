@@ -328,9 +328,44 @@ namespace RTS.Gameplay
             UpdateHealthBar();
         }
 
+        private NetworkUnit _forcedTargetUnit;
+        private NetworkBuilding _forcedTargetBuilding;
+
+        public void ServerOrderFocusUnit(NetworkUnit target)
+        {
+            if (!IsServer || target == null || !target.IsSpawned) return;
+            _forcedTargetUnit = target;
+            _forcedTargetBuilding = null;
+            _hasMoveOrder = false;
+            SyncedMoveTarget.Value = target.transform.position;
+            SyncedIsMoving.Value = true;
+            if (_agent != null && _agent.enabled && _agent.isOnNavMesh)
+            {
+                _agent.isStopped = false;
+                _agent.SetDestination(target.transform.position);
+            }
+        }
+
+        public void ServerOrderFocusBuilding(NetworkBuilding target)
+        {
+            if (!IsServer || target == null || !target.IsSpawned) return;
+            _forcedTargetBuilding = target;
+            _forcedTargetUnit = null;
+            _hasMoveOrder = false;
+            SyncedMoveTarget.Value = target.transform.position;
+            SyncedIsMoving.Value = true;
+            if (_agent != null && _agent.enabled && _agent.isOnNavMesh)
+            {
+                _agent.isStopped = false;
+                _agent.SetDestination(target.transform.position);
+            }
+        }
+
         public void ServerOrderMove(Vector3 targetPos, Vector3 facing)
         {
             if (!IsServer) return;
+            _forcedTargetUnit = null;
+            _forcedTargetBuilding = null;
             if (IslandTerrainRuntime.Instance != null)
                 targetPos = IslandTerrainRuntime.Instance.SnapToWalkableNavMesh(targetPos, 38f);
 
@@ -510,8 +545,19 @@ namespace RTS.Gameplay
                 if (Role == UnitType.Ranger && transform.position.y >= IslandTerrainRuntime.HighPlateauY - 1.0f)
                     baseRange += 4.5f; // High-ground cliff volley range!
 
-                NetworkUnit targetUnit = FindBestUnitTarget(baseRange + (IsScout.Value ? 2.5f : 8.5f));
-                NetworkBuilding targetBuilding = targetUnit == null ? FindBestBuildingTarget(baseRange + 7.5f) : null;
+                // Validate explicit player focus-fire targets first!
+                if (_forcedTargetUnit != null && (!_forcedTargetUnit.IsSpawned || _forcedTargetUnit.Health.Value <= 0.01f))
+                    _forcedTargetUnit = null;
+                if (_forcedTargetBuilding != null && (!_forcedTargetBuilding.IsSpawned || _forcedTargetBuilding.Health.Value <= 0.01f))
+                    _forcedTargetBuilding = null;
+
+                bool hasForced = _forcedTargetUnit != null || _forcedTargetBuilding != null;
+                NetworkUnit targetUnit = _forcedTargetUnit != null
+                    ? _forcedTargetUnit
+                    : (hasForced ? null : FindBestUnitTarget(baseRange + (IsScout.Value ? 2.5f : 8.5f)));
+                NetworkBuilding targetBuilding = _forcedTargetBuilding != null
+                    ? _forcedTargetBuilding
+                    : (targetUnit == null && !hasForced ? FindBestBuildingTarget(baseRange + 7.5f) : null);
 
                 if (targetUnit != null)
                 {
@@ -537,20 +583,22 @@ namespace RTS.Gameplay
                         }
                         return;
                     }
-                    else if (!IsScout.Value && (!_hasMoveOrder || dist < 11f))
+                    else if (_forcedTargetUnit != null || (!IsScout.Value && (!_hasMoveOrder || dist < 11f)))
                     {
                         if (_agent != null && _agent.enabled && _agent.isOnNavMesh)
                         {
                             _agent.isStopped = false;
                             _agent.SetDestination(targetUnit.transform.position);
+                            SyncedMoveTarget.Value = targetUnit.transform.position;
+                            SyncedIsMoving.Value = true;
                         }
                         return;
                     }
                 }
-                else if (targetBuilding != null && !IsScout.Value)
+                else if (targetBuilding != null && (_forcedTargetBuilding != null || !IsScout.Value))
                 {
                     float dist = Vector3.Distance(transform.position, targetBuilding.transform.position);
-                    if (dist <= baseRange + 3.0f)
+                    if (dist <= baseRange + 3.2f)
                     {
                         if (_agent != null && _agent.enabled && _agent.isOnNavMesh)
                             _agent.isStopped = true;
@@ -565,6 +613,17 @@ namespace RTS.Gameplay
 
                             AttackFxRpc(transform.position, targetBuilding.transform.position, OwnerTeamId.Value, true);
                             targetBuilding.ServerTakeDamage(dmg, Role == UnitType.Raider, transform.position, OwnerTeamId.Value, (int)Role);
+                        }
+                        return;
+                    }
+                    else if (_forcedTargetBuilding != null)
+                    {
+                        if (_agent != null && _agent.enabled && _agent.isOnNavMesh)
+                        {
+                            _agent.isStopped = false;
+                            _agent.SetDestination(targetBuilding.transform.position);
+                            SyncedMoveTarget.Value = targetBuilding.transform.position;
+                            SyncedIsMoving.Value = true;
                         }
                         return;
                     }

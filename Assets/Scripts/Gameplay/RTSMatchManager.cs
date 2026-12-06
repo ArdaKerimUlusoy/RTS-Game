@@ -801,6 +801,8 @@ namespace RTS.Gameplay
             NetworkSubEventActor actor = go.GetComponent<NetworkSubEventActor>();
             actor.EventType.Value = c.ActiveSubEvent;
             actor.RemainingValue.Value = 175f;
+            actor.MaxValue.Value = 175f;
+            actor.ClaimingTeamId.Value = -1;
             actor.SyncedDestination.Value = IslandTerrainRuntime.Instance.GetZoneWorldCenter(MatchSimulator.CentralCrownZoneId);
         }
 
@@ -833,12 +835,28 @@ namespace RTS.Gameplay
 
             // Contested by two alliances → nobody harvests; allies don't block each other
             bool oneSide = sideMask != 0 && (sideMask & (sideMask - 1)) == 0;
-            if (!oneSide || soleTeam < 0) return;
+            if (sideMask == 0)
+            {
+                actor.ClaimingTeamId.Value = -1;
+                return;
+            }
+            if (!oneSide || soleTeam < 0)
+            {
+                actor.ClaimingTeamId.Value = -2; // Contested!
+                return;
+            }
+
+            actor.ClaimingTeamId.Value = soleTeam;
 
             if (soleTeam != _lastHarvestAnnouncedTeam)
             {
                 _lastHarvestAnnouncedTeam = soleTeam;
                 ServerAnnounce(MatchEventKind.SubEventHarvest, soleTeam, c.ActiveSubEvent, actor.transform.position);
+                SubEventType st = (SubEventType)c.ActiveSubEvent;
+                string evName = st == SubEventType.MuffaloMigration ? "Muffalo Sürüsü"
+                              : st == SubEventType.FrozenCaravan ? "Donmuş Kervan"
+                              : "Sürüklenen Kütükler";
+                PlayerActionFeedbackRpc(soleTeam, $"{evName} toplanıyor — birliğini halkanın içinde tut!", false);
             }
 
             float extract = Mathf.Min(actor.RemainingValue.Value, 15f * dt);
@@ -864,6 +882,16 @@ namespace RTS.Gameplay
                 ps.PackSpeedTimer = Mathf.Max(ps.PackSpeedTimer, 45f);
             }
             PlayersNet[soleTeam] = ps;
+
+            if (actor.RemainingValue.Value <= 0.5f)
+            {
+                string doneMsg = sType == SubEventType.MuffaloMigration
+                    ? "MUFFALO SÜRÜSÜ ALINDI! +Erzak, +Altın ve 35 sn bakım indirimi!"
+                    : sType == SubEventType.FrozenCaravan
+                        ? "DONMUŞ KERVAN YAĞMALANDI! Büyük Altın ve Odun bonusu!"
+                        : "KÜTÜKLER TOPLANDI! +Odun, +Altın ve 45 sn hızlı kamp göçü!";
+                PlayerActionFeedbackRpc(soleTeam, doneMsg, false);
+            }
         }
 
         private void ServerTickResourceNodesAndEconomy(float dt)
@@ -1280,6 +1308,28 @@ namespace RTS.Gameplay
                 }
             }
 
+            if (bType == BuildingType.Watchtower)
+            {
+                int currentTowers = 0;
+                for (int i = 0; i < NetworkBuilding.AllBuildings.Count; i++)
+                {
+                    var b = NetworkBuilding.AllBuildings[i];
+                    if (b != null && b.IsSpawned && b.OwnerTeamId.Value == teamId && b.BType == BuildingType.Watchtower)
+                        currentTowers++;
+                }
+                if (currentTowers >= Config.MaxWatchtowers)
+                {
+                    failReason = $"Maksimum {Config.MaxWatchtowers} Gözcü Kulesi kurulabilir ({currentTowers}/{Config.MaxWatchtowers})! Eskisini seçip [Del] ile yıkabilirsin.";
+                    return false;
+                }
+                NetworkBuilding th = RTSPlayerController.FindTeamTownHall(teamId);
+                if (th == null || th.CurrentTHState != TownHallState.Deployed)
+                {
+                    failReason = "Gözcü Kulesi kurmak için Ana Kampın kurulu olması gerekir!";
+                    return false;
+                }
+            }
+
             if (ps.Food < cost.Food || ps.Timber < cost.Timber || ps.GoldCoal < cost.GoldCoal)
             {
                 failReason = $"Yetersiz Kaynak! Eksik: {FormatMissingResources(ps, cost)}";
@@ -1402,6 +1452,33 @@ namespace RTS.Gameplay
         }
 
         [Rpc(SendTo.Server, RequireOwnership = false)]
+        public void OrderFocusTargetRpc(int teamId, ulong[] unitIds, ulong targetNetId, bool isBuilding)
+        {
+            if (NetworkManager.Singleton == null || unitIds == null || unitIds.Length == 0) return;
+            if (!NetworkManager.Singleton.SpawnManager.SpawnedObjects.TryGetValue(targetNetId, out NetworkObject targetNo))
+                return;
+
+            NetworkUnit targetUnit = isBuilding ? null : targetNo.GetComponent<NetworkUnit>();
+            NetworkBuilding targetBld = isBuilding ? targetNo.GetComponent<NetworkBuilding>() : null;
+
+            if (!isBuilding && (targetUnit == null || !TeamRelations.AreEnemies(teamId, targetUnit.OwnerTeamId.Value))) return;
+            if (isBuilding && (targetBld == null || !TeamRelations.AreEnemies(teamId, targetBld.OwnerTeamId.Value))) return;
+
+            for (int i = 0; i < unitIds.Length; i++)
+            {
+                if (NetworkManager.Singleton.SpawnManager.SpawnedObjects.TryGetValue(unitIds[i], out NetworkObject no))
+                {
+                    NetworkUnit u = no.GetComponent<NetworkUnit>();
+                    if (u != null && u.IsSpawned && u.OwnerTeamId.Value == teamId)
+                    {
+                        if (isBuilding) u.ServerOrderFocusBuilding(targetBld);
+                        else u.ServerOrderFocusUnit(targetUnit);
+                    }
+                }
+            }
+        }
+
+        [Rpc(SendTo.Server, RequireOwnership = false)]
         public void QueueUnitRpc(int teamId, int unitTypeInt)
         {
             UnitType uType = (UnitType)unitTypeInt;
@@ -1461,6 +1538,67 @@ namespace RTS.Gameplay
             return true;
         }
 
+        public bool ValidateWatchtowerPlacement(int teamId, Vector3 targetPos, out string failReason)
+        {
+            failReason = "";
+            NetworkBuilding th = RTSPlayerController.FindTeamTownHall(teamId);
+            if (th == null || th.CurrentTHState != TownHallState.Deployed)
+            {
+                failReason = "Gözcü Kulesi kurmak için Ana Kampın kurulu olmalı!";
+                return false;
+            }
+            Vector2 dTh = new Vector2(targetPos.x - th.transform.position.x, targetPos.z - th.transform.position.z);
+            if (dTh.sqrMagnitude > Config.WatchtowerMaxDistFromTH * Config.WatchtowerMaxDistFromTH)
+            {
+                failReason = $"Gözcü Kulesi sadece Ana Kampın yakınına ({Config.WatchtowerMaxDistFromTH:F0}m) kurulabilir!";
+                return false;
+            }
+            float minSq = Config.WatchtowerMinSpacing * Config.WatchtowerMinSpacing;
+            for (int i = 0; i < NetworkBuilding.AllBuildings.Count; i++)
+            {
+                var b = NetworkBuilding.AllBuildings[i];
+                if (b == null || !b.IsSpawned || b.OwnerTeamId.Value != teamId || b.BType != BuildingType.Watchtower) continue;
+                Vector2 dt = new Vector2(targetPos.x - b.transform.position.x, targetPos.z - b.transform.position.z);
+                if (dt.sqrMagnitude < minSq)
+                {
+                    failReason = $"Diğer Gözcü Kulesine çok yakın (en az {Config.WatchtowerMinSpacing:F0}m mesafe)!";
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        [Rpc(SendTo.Server, RequireOwnership = false)]
+        public void DemolishBuildingRpc(int teamId, ulong buildingNetId)
+        {
+            if (NetworkManager.Singleton == null || !NetworkManager.Singleton.SpawnManager.SpawnedObjects.TryGetValue(buildingNetId, out NetworkObject no))
+                return;
+            NetworkBuilding bld = no.GetComponent<NetworkBuilding>();
+            if (bld == null) return;
+            if (ServerTryDemolishBuilding(teamId, bld))
+            {
+                ResourceBundle c = bld.BType == BuildingType.Watchtower ? Config.WatchtowerCost : Config.HearthCost;
+                PlayerActionFeedbackRpc(teamId, $"Yapı yıkıldı (+{c.Timber * 0.5f:F0} Odun, +{c.GoldCoal * 0.5f:F0} Altın iade)!", false);
+            }
+        }
+
+        public bool ServerTryDemolishBuilding(int teamId, NetworkBuilding bld)
+        {
+            if (!IsServer || bld == null || !bld.IsSpawned) return false;
+            if (bld.OwnerTeamId.Value != teamId) return false;
+            if (bld.BType != BuildingType.Watchtower && bld.BType != BuildingType.Hearth) return false;
+            if (teamId < 0 || teamId >= PlayersNet.Count) return false;
+
+            ResourceBundle c = bld.BType == BuildingType.Watchtower ? Config.WatchtowerCost : Config.HearthCost;
+            NetPlayerEconomyState ps = PlayersNet[teamId];
+            ps.Timber += c.Timber * 0.5f;
+            ps.GoldCoal += c.GoldCoal * 0.5f;
+            PlayersNet[teamId] = ps;
+
+            bld.NetworkObject.Despawn(true);
+            return true;
+        }
+
         [Rpc(SendTo.Server, RequireOwnership = false)]
         public void ConstructBuildingRpc(int teamId, int buildingTypeInt, Vector3 targetPos)
         {
@@ -1468,6 +1606,11 @@ namespace RTS.Gameplay
             if (!CanConstructBuildingDetailed(teamId, bType, out _, out string reason))
             {
                 PlayerActionFeedbackRpc(teamId, reason, true);
+                return;
+            }
+            if (bType == BuildingType.Watchtower && !ValidateWatchtowerPlacement(teamId, targetPos, out string towerReason))
+            {
+                PlayerActionFeedbackRpc(teamId, towerReason, true);
                 return;
             }
             if (!ServerTryConstructBuilding(teamId, bType, targetPos))
@@ -1525,6 +1668,19 @@ namespace RTS.Gameplay
                         currentCamps++;
                 }
                 if (currentCamps >= Config.MaxWarCamps) return false;
+            }
+
+            if (bType == BuildingType.Watchtower)
+            {
+                int currentTowers = 0;
+                for (int i = 0; i < NetworkBuilding.AllBuildings.Count; i++)
+                {
+                    var b = NetworkBuilding.AllBuildings[i];
+                    if (b != null && b.IsSpawned && b.OwnerTeamId.Value == teamId && b.BType == BuildingType.Watchtower)
+                        currentTowers++;
+                }
+                if (currentTowers >= Config.MaxWatchtowers) return false;
+                if (!ValidateWatchtowerPlacement(teamId, targetPos, out _)) return false;
             }
 
             ResourceBundle cost = bType == BuildingType.NomadYurt ? Config.YurtCost
@@ -1641,9 +1797,9 @@ namespace RTS.Gameplay
         {
             int count = ServerSalvageLowlandOutposts(teamId);
             if (count > 0)
-                PlayerActionFeedbackRpc(teamId, $"{count} alçak Kaynak Kampı söküldü (+%50 Odun ve Altın iade edildi)!", false);
+                PlayerActionFeedbackRpc(teamId, $"{count} kıyı/vadi Kaynak Kampı söküldü (+%50 Odun ve Altın iade edildi)!", false);
             else
-                PlayerActionFeedbackRpc(teamId, "Sökülecek alçak vadi/kıyı Kaynak Kampı bulunamadı.", true);
+                PlayerActionFeedbackRpc(teamId, "Sökülecek kıyı veya vadi Kaynak Kampı bulunamadı.", true);
         }
 
         public int ServerSalvageLowlandOutposts(int teamId)

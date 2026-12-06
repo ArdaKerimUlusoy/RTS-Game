@@ -203,10 +203,15 @@ namespace RTS.Simulation
                 me.WarCampCount++;
             }
 
+            int simTowers = 0;
+            for (int z = 0; z < me.HasWatchtowerInZone.Length; z++) if (me.HasWatchtowerInZone[z]) simTowers++;
+            float towerGoldReserve = Archetype == AIArchetype.Highlander ? 85f : 125f;
             if ((Archetype == AIArchetype.Highlander || Archetype == AIArchetype.Warlord) &&
+                simTowers < cfg.MaxWatchtowers &&
                 !me.HasWatchtowerInZone[me.ArmyZoneId] &&
                 sim.Map.Zones[me.ArmyZoneId].Elevation >= ZoneElevation.HighPlateau &&
-                me.Resources.Timber > 95f &&
+                me.CurrentSupply(cfg) >= 4f &&
+                me.Resources.Timber > 95f && me.Resources.GoldCoal >= towerGoldReserve &&
                 me.Resources.CanAfford(cfg.WatchtowerCost))
             {
                 me.Resources.Spend(cfg.WatchtowerCost);

@@ -15,8 +15,13 @@ namespace RTS.Gameplay
     public static class UISkin
     {
         private static readonly Dictionary<string, Sprite> s_cache = new Dictionary<string, Sprite>();
+        private static readonly Dictionary<string, Sprite> s_sharpCache = new Dictionary<string, Sprite>();
         private static Font s_font, s_titleFont;
         private static bool s_fontsLoaded;
+
+        /// <summary>Optional hook triggered when any UISkin button or menu item is clicked (for UI SFX).</summary>
+        public static System.Action OnButtonClick;
+        public static System.Action OnButtonHover;
 
         // left, bottom, right, top (pixels) — must match the .meta files
         private static readonly Dictionary<string, Vector4> s_borders = new Dictionary<string, Vector4>
@@ -32,6 +37,89 @@ namespace RTS.Gameplay
             { "bar_center", new Vector4(60, 20, 60, 4) },
             { "ribbon", new Vector4(40, 8, 40, 8) }
         };
+
+        /// <summary>Generates a razor-sharp 9-slice sprite with a clean 1-2px border (no beveled gradients).</summary>
+        private static Sprite GetSharpSprite(string key, Color fill, Color border, int borderPx = 1, Color? topAccent = null)
+        {
+            if (s_sharpCache.TryGetValue(key, out Sprite cached) && cached != null) return cached;
+
+            const int size = 16;
+            Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+            tex.filterMode = FilterMode.Point;
+            tex.wrapMode = TextureWrapMode.Clamp;
+
+            Color[] pixels = new Color[size * size];
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    bool isBorder = x < borderPx || x >= size - borderPx || y < borderPx || y >= size - borderPx;
+                    if (isBorder)
+                        pixels[y * size + x] = (topAccent.HasValue && y >= size - borderPx) ? topAccent.Value : border;
+                    else
+                        pixels[y * size + x] = fill;
+                }
+            }
+            tex.SetPixels(pixels);
+            tex.Apply(false, false);
+
+            float b = borderPx + 1;
+            Sprite sp = Sprite.Create(tex, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), 100f, 0,
+                                      SpriteMeshType.FullRect, new Vector4(b, b, b, b));
+            sp.name = "sharp_" + key;
+            s_sharpCache[key] = sp;
+            return sp;
+        }
+
+        private static Sprite TryGetSharpOverride(string name)
+        {
+            switch (name)
+            {
+                case "frame_wood":
+                    return GetSharpSprite("frame_wood",
+                        new Color(0.065f, 0.082f, 0.108f, 0.95f),
+                        new Color(0.56f, 0.47f, 0.28f, 0.90f),
+                        borderPx: 2,
+                        topAccent: new Color(0.82f, 0.69f, 0.42f, 0.95f));
+                case "panel_dark":
+                    return GetSharpSprite("panel_dark",
+                        new Color(0.055f, 0.070f, 0.095f, 0.92f),
+                        new Color(0.28f, 0.33f, 0.40f, 0.85f),
+                        borderPx: 1);
+                case "frame_parchment":
+                    return GetSharpSprite("frame_parchment",
+                        new Color(0.085f, 0.105f, 0.135f, 0.96f),
+                        new Color(0.38f, 0.44f, 0.52f, 0.90f),
+                        borderPx: 1);
+                case "slot_frame":
+                    return GetSharpSprite("slot_frame",
+                        new Color(0.085f, 0.108f, 0.142f, 0.96f),
+                        new Color(0.42f, 0.48f, 0.56f, 0.92f),
+                        borderPx: 1);
+                case "btn_stone":
+                    return GetSharpSprite("btn_stone",
+                        new Color(0.14f, 0.17f, 0.22f, 0.96f),
+                        new Color(0.42f, 0.49f, 0.58f, 0.92f),
+                        borderPx: 1);
+                case "btn_gold":
+                    return GetSharpSprite("btn_gold",
+                        new Color(0.76f, 0.60f, 0.28f, 0.98f),
+                        new Color(0.95f, 0.84f, 0.54f, 1.0f),
+                        borderPx: 1);
+                case "btn_round":
+                    return GetSharpSprite("btn_round",
+                        new Color(0.085f, 0.108f, 0.142f, 0.95f),
+                        new Color(0.48f, 0.42f, 0.30f, 0.95f),
+                        borderPx: 2);
+                case "btn_round_active":
+                    return GetSharpSprite("btn_round_active",
+                        new Color(0.18f, 0.16f, 0.10f, 0.98f),
+                        new Color(0.94f, 0.80f, 0.46f, 1.0f),
+                        borderPx: 2);
+                default:
+                    return null;
+            }
+        }
 
         // AoE IV palette: cream text, muted gold trim, dark slate panels
         public static readonly Color Gold = new Color(0.94f, 0.80f, 0.50f);
@@ -93,6 +181,8 @@ namespace RTS.Gameplay
         public static Sprite Get(string name)
         {
             if (string.IsNullOrEmpty(name)) return null;
+            Sprite sharp = TryGetSharpOverride(name);
+            if (sharp != null) return sharp;
             if (s_cache.TryGetValue(name, out Sprite cached) && cached != null) return cached;
 
             Sprite sp = Resources.Load<Sprite>("RTSUI/" + name);
@@ -199,7 +289,7 @@ namespace RTS.Gameplay
             return t;
         }
 
-        /// <summary>Bevelled button. Primary = gold, otherwise tintable stone/bronze.</summary>
+        /// <summary>Sharp tactical button. Primary = gold, otherwise tintable dark slate.</summary>
         public static Button Button(Transform parent, string label, Vector2 pos, Vector2 size, UnityAction onClick,
                                     bool primary = false, Color? tint = null, int fontSize = 16, Vector2? anchor = null)
         {
@@ -208,7 +298,7 @@ namespace RTS.Gameplay
             Rect(go, a, a, new Vector2(0.5f, 0.5f), pos, size);
             Image img = go.AddComponent<Image>();
             Sprite sp = Get(primary ? "btn_gold" : "btn_stone");
-            Color baseTint = tint ?? (primary ? Color.white : Slate);
+            Color baseTint = tint ?? Color.white;
             if (sp != null)
             {
                 img.sprite = sp;
@@ -224,27 +314,16 @@ namespace RTS.Gameplay
             b.targetGraphic = img;
             ColorBlock cb = b.colors;
             cb.normalColor = Color.white;
-            cb.highlightedColor = new Color(1.15f, 1.12f, 1.02f);
-            cb.pressedColor = new Color(0.78f, 0.74f, 0.68f);
-            cb.disabledColor = new Color(0.45f, 0.45f, 0.45f, 0.8f);
+            cb.highlightedColor = new Color(1.22f, 1.18f, 1.08f);
+            cb.pressedColor = new Color(0.75f, 0.72f, 0.66f);
+            cb.disabledColor = new Color(0.45f, 0.45f, 0.45f, 0.75f);
             cb.colorMultiplier = 1.15f;
             b.colors = cb;
+            b.onClick.AddListener(() => OnButtonClick?.Invoke());
             if (onClick != null) b.onClick.AddListener(onClick);
 
-            // Gold rim drawn on top, untinted, so coloured buttons keep the same trim
-            Sprite rimSp = primary ? null : Get("btn_rim");
-            if (rimSp != null)
-            {
-                GameObject rimGo = Node("Rim", go.transform);
-                Rect(rimGo, Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, Vector2.zero);
-                Image ri = rimGo.AddComponent<Image>();
-                ri.sprite = rimSp;
-                ri.type = Image.Type.Sliced;
-                ri.raycastTarget = false;
-            }
-
             Text t = Label(go.transform, label, fontSize, FontStyle.Bold, TextAnchor.MiddleCenter,
-                           primary ? new Color(0.2f, 0.11f, 0.03f) : TextLight, outline: !primary);
+                           primary ? new Color(0.10f, 0.08f, 0.04f) : TextLight, outline: !primary);
             t.font = PickFont(label, true);
             t.fontStyle = t.font == TitleFont && TitleFont != Font ? FontStyle.Normal : FontStyle.Bold;
             RectTransform trt = t.rectTransform;
@@ -282,14 +361,16 @@ namespace RTS.Gameplay
             {
                 bg.sprite = sp;
                 bg.type = Image.Type.Sliced;
-                bg.color = new Color(1f, 0.97f, 0.9f);
+                bg.color = Color.white;
             }
-            else bg.color = Parchment;
+            else bg.color = new Color(0.08f, 0.10f, 0.13f, 0.96f);
 
             InputField inp = go.AddComponent<InputField>();
             inp.characterLimit = charLimit;
+            inp.caretColor = Gold;
+            inp.selectionColor = new Color(0.94f, 0.80f, 0.50f, 0.28f);
 
-            Text txt = Label(go.transform, "", 17, FontStyle.Bold, TextAnchor.MiddleLeft, new Color(0.22f, 0.13f, 0.06f), outline: false);
+            Text txt = Label(go.transform, "", 16, FontStyle.Bold, TextAnchor.MiddleLeft, TextLight, outline: false);
             txt.supportRichText = false;
             RectTransform trt = txt.rectTransform;
             trt.anchorMin = Vector2.zero;
@@ -298,7 +379,7 @@ namespace RTS.Gameplay
             trt.offsetMax = new Vector2(-12f, -4f);
             txt.horizontalOverflow = HorizontalWrapMode.Overflow;
 
-            Text ph = Label(go.transform, placeholder, 16, FontStyle.Italic, TextAnchor.MiddleLeft, new Color(0.42f, 0.32f, 0.22f, 0.7f), outline: false);
+            Text ph = Label(go.transform, placeholder, 15, FontStyle.Italic, TextAnchor.MiddleLeft, TextMuted, outline: false);
             RectTransform prt = ph.rectTransform;
             prt.anchorMin = Vector2.zero;
             prt.anchorMax = Vector2.one;
@@ -326,56 +407,64 @@ namespace RTS.Gameplay
 
         public static string Hex(Color c) => ColorUtility.ToHtmlStringRGB(c);
 
-        /// <summary>Round bronze medallion button (AoE IV style) with an icon and an optional caption under it.</summary>
+        /// <summary>Sharp tactical square icon button with optional caption underneath.</summary>
         public static Button RoundButton(Transform parent, string icon, Vector2 pos, float size, UnityAction onClick,
-                                         Vector2? anchor = null, string caption = null, int captionSize = 15)
+                                         Vector2? anchor = null, string caption = null, int captionSize = 14)
         {
-            GameObject go = Node("Round_" + icon, parent);
+            GameObject go = Node("Btn_" + icon, parent);
             Vector2 a = anchor ?? new Vector2(0.5f, 0.5f);
             Rect(go, a, a, new Vector2(0.5f, 0.5f), pos, new Vector2(size, size));
             Image bg = go.AddComponent<Image>();
             bg.sprite = Get("btn_round");
-            bg.color = bg.sprite != null ? Color.white : new Color(0.15f, 0.18f, 0.23f, 0.95f);
+            bg.type = Image.Type.Sliced;
+            bg.color = Color.white;
             bg.raycastTarget = true;
             Button b = go.AddComponent<Button>();
             b.targetGraphic = bg;
             ColorBlock cb = b.colors;
             cb.normalColor = Color.white;
-            cb.highlightedColor = new Color(1.18f, 1.12f, 1f);
+            cb.highlightedColor = new Color(1.25f, 1.18f, 1.05f);
             cb.pressedColor = new Color(0.8f, 0.76f, 0.7f);
             cb.disabledColor = new Color(0.5f, 0.5f, 0.5f, 0.85f);
             cb.colorMultiplier = 1.2f;
             b.colors = cb;
+            b.onClick.AddListener(() => OnButtonClick?.Invoke());
             if (onClick != null) b.onClick.AddListener(onClick);
             Icon("Icon", go.transform, icon, Vector2.zero, new Vector2(size * 0.56f, size * 0.56f));
             if (!string.IsNullOrEmpty(caption))
             {
                 Text c = LabelAt(go.transform, caption, captionSize, FontStyle.Normal, TextAnchor.UpperCenter, Gold,
-                    new Vector2(0.5f, 0f), new Vector2(0.5f, 1f), new Vector2(0f, -1f), new Vector2(size + 60f, captionSize + 8f));
+                    new Vector2(0.5f, 0f), new Vector2(0.5f, 1f), new Vector2(0f, -4f), new Vector2(size + 44f, captionSize + 8f));
                 AsTitle(c);
                 c.name = "Caption";
             }
             return b;
         }
 
-        /// <summary>AoE IV main-menu entry: large serif caption, turns gold with an ornament when hovered.</summary>
+        /// <summary>Clean main-menu entry: large serif caption, turns gold with a crisp left indicator bar when hovered.</summary>
         public static Button MenuItem(Transform parent, string label, string description, Vector2 pos, UnityAction onClick,
                                       Text descriptionTarget = null, int fontSize = 30, Vector2? anchor = null)
         {
             GameObject go = Node("MenuItem_" + label, parent);
             Vector2 a = anchor ?? new Vector2(0f, 1f);
-            Rect(go, a, a, new Vector2(0f, 0.5f), pos, new Vector2(520f, fontSize + 22f));
+            Rect(go, a, a, new Vector2(0f, 0.5f), pos, new Vector2(520f, fontSize + 20f));
             Image hit = go.AddComponent<Image>();
             hit.color = new Color(0f, 0f, 0f, 0f);
             Button b = go.AddComponent<Button>();
             b.transition = Selectable.Transition.None;
             b.targetGraphic = hit;
+            b.onClick.AddListener(() => OnButtonClick?.Invoke());
             if (onClick != null) b.onClick.AddListener(onClick);
 
-            Image marker = Icon("Marker", go.transform, "ornament", new Vector2(250f, -(fontSize * 0.5f + 8f)), new Vector2(500f, 22f), new Vector2(0f, 0.5f));
-            marker.preserveAspect = false;
+            // Minimal sharp vertical bar on hover (no diamond ornament)
+            GameObject barGo = Node("HoverBar", go.transform);
+            Rect(barGo, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0f), new Vector2(3f, fontSize * 0.85f));
+            Image marker = barGo.AddComponent<Image>();
+            marker.color = new Color(Gold.r, Gold.g, Gold.b, 0f);
+            marker.raycastTarget = false;
+
             Text t = LabelAt(go.transform, label, fontSize, FontStyle.Normal, TextAnchor.MiddleLeft, TextLight,
-                new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 2f), new Vector2(520f, fontSize + 16f));
+                new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0f), new Vector2(520f, fontSize + 14f));
             AsTitle(t);
             t.horizontalOverflow = HorizontalWrapMode.Overflow;
 
@@ -388,7 +477,7 @@ namespace RTS.Gameplay
         }
     }
 
-    /// <summary>Hover animation for <see cref="UISkin.MenuItem"/>: slide right, gold text, ornament underline, description line.</summary>
+    /// <summary>Hover animation for <see cref="UISkin.MenuItem"/>: crisp slide right, gold text, subtle left bar.</summary>
     public class MenuItemFx : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler
     {
         public Text Label;
@@ -401,6 +490,7 @@ namespace RTS.Gameplay
         public void OnPointerEnter(PointerEventData e)
         {
             _hover = true;
+            UISkin.OnButtonHover?.Invoke();
             if (DescriptionTarget != null) DescriptionTarget.text = Description ?? "";
         }
 
@@ -426,7 +516,7 @@ namespace RTS.Gameplay
         {
             float target = _hover ? 1f : 0f;
             if (Mathf.Approximately(_t, target)) return;
-            _t = Mathf.MoveTowards(_t, target, Time.unscaledDeltaTime * 7f);
+            _t = Mathf.MoveTowards(_t, target, Time.unscaledDeltaTime * 9f);
             Apply();
         }
 
@@ -435,9 +525,10 @@ namespace RTS.Gameplay
             if (Label != null)
             {
                 Label.color = Color.Lerp(UISkin.TextLight, UISkin.Gold, _t);
-                Label.rectTransform.anchoredPosition = new Vector2(16f * _t, 2f);
+                Label.rectTransform.anchoredPosition = new Vector2(14f * _t, 0f);
             }
-            if (Marker != null) Marker.color = new Color(1f, 1f, 1f, _t);
+            if (Marker != null)
+                Marker.color = new Color(UISkin.Gold.r, UISkin.Gold.g, UISkin.Gold.b, _t);
         }
     }
 }

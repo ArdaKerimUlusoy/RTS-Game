@@ -717,6 +717,7 @@ namespace RTS.Gameplay
 
         public void SpawnArrow(Vector3 from, Vector3 to, Color tint, float arcHeight)
         {
+            RTSAudioManager.Instance?.PlayArrow();
             Arrow a = _arrowPool.Count > 0 ? _arrowPool.Dequeue() : CreateArrow();
             a.Tf.gameObject.SetActive(true);
             a.Start = from + Vector3.up * 1.5f;
@@ -783,6 +784,7 @@ namespace RTS.Gameplay
 
         private void SpawnSlash(Vector3 center, Vector3 fwd, float radius, float sweepDeg, float tilt, float duration, Color col, float width)
         {
+            RTSAudioManager.Instance?.PlayMeleeHit();
             Slash s;
             if (_slashPool.Count > 0) s = _slashPool.Dequeue();
             else

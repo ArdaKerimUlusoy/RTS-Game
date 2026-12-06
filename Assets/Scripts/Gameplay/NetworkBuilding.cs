@@ -29,6 +29,8 @@ namespace RTS.Gameplay
         public NetworkVariable<int> CraftQueueCount = new NetworkVariable<int>(0);
         public NetworkVariable<int> CraftingRole = new NetworkVariable<int>(-1);
         public NetworkVariable<float> CraftProgress = new NetworkVariable<float>(0f);
+        /// <summary>0..1 construction warmup for static defensive buildings (Watchtower). 1 = fully operational.</summary>
+        public NetworkVariable<float> BuildProgress = new NetworkVariable<float>(1f);
         private float _currentCraftTotal = 1f;
 
         [Header("Visual Parts")]
@@ -157,12 +159,22 @@ namespace RTS.Gameplay
 
             float hp = type == BuildingType.TownHall ? 2500f
                      : type == BuildingType.WarCamp ? 750f
-                     : type == BuildingType.Watchtower ? 520f
+                     : type == BuildingType.Watchtower ? 360f
                      : type == BuildingType.Hearth ? 460f
                      : 380f;
 
             MaxHealth.Value = hp;
-            Health.Value = hp;
+            if (type == BuildingType.TownHall)
+            {
+                BuildProgress.Value = 1f;
+                Health.Value = hp;
+            }
+            else
+            {
+                // All constructed buildings start at 20% HP and warm up so they cannot be spammed as instant shields
+                BuildProgress.Value = 0f;
+                Health.Value = hp * 0.20f;
+            }
             if (IslandTerrainRuntime.Instance != null)
                 worldPos = IslandTerrainRuntime.Instance.SnapToWalkableNavMesh(worldPos, 28f);
 
@@ -199,13 +211,29 @@ namespace RTS.Gameplay
             if (BType == BuildingType.TownHall || BType == BuildingType.WarCamp || BType == BuildingType.NomadYurt)
                 ServerUpdateNomadState(dt);
 
-            if ((BType == BuildingType.TownHall || BType == BuildingType.WarCamp) && !IsWaterlogged.Value)
-                ServerUpdateUnitCrafting(dt);
+            if (BuildProgress.Value < 1f && !IsWaterlogged.Value)
+            {
+                float buildDur = BType == BuildingType.Watchtower ? (RTSMatchManager.Instance != null ? RTSMatchManager.Instance.Config.WatchtowerBuildTime : 10f)
+                               : BType == BuildingType.WarCamp ? 9f
+                               : BType == BuildingType.Hearth ? 7f
+                               : 6f;
+                float step = dt / Mathf.Max(1f, buildDur);
+                float nextP = Mathf.Min(1f, BuildProgress.Value + step);
+                float deltaP = nextP - BuildProgress.Value;
+                BuildProgress.Value = nextP;
+                Health.Value = Mathf.Min(MaxHealth.Value, Health.Value + MaxHealth.Value * 0.80f * deltaP);
+                RefreshOverheadLabel();
+            }
+            else
+            {
+                if ((BType == BuildingType.TownHall || BType == BuildingType.WarCamp) && !IsWaterlogged.Value)
+                    ServerUpdateUnitCrafting(dt);
 
-            if (BType == BuildingType.Hearth && !IsWaterlogged.Value)
-                ServerUpdateHearthAura(dt);
-            else if (BType == BuildingType.Watchtower && !IsWaterlogged.Value)
-                ServerUpdateWatchtowerArrows(dt);
+                if (BType == BuildingType.Hearth && !IsWaterlogged.Value)
+                    ServerUpdateHearthAura(dt);
+                else if (BType == BuildingType.Watchtower && !IsWaterlogged.Value)
+                    ServerUpdateWatchtowerArrows(dt);
+            }
 
             if ((transform.position - SyncedPos.Value).sqrMagnitude > 0.002f)
                 SyncedPos.Value = transform.position;
@@ -606,6 +634,10 @@ namespace RTS.Gameplay
                           : CurrentTHState == TownHallState.Mobile ? "yolda"
                           : "kuruluyor";
                 OverheadText.SetTextAndColor($"[T{tNum}] {typeStr} - GÖÇ: {st}", new Color(1f, 0.90f, 0.45f));
+            }
+            else if (BuildProgress.Value < 1f)
+            {
+                OverheadText.SetTextAndColor($"[T{tNum}] {typeStr} (İNŞA %{BuildProgress.Value * 100f:F0})", new Color(1f, 0.88f, 0.45f));
             }
             else
             {

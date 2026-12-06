@@ -455,12 +455,12 @@ namespace RTS.Gameplay
                     break;
                 case ClimatePhase.Flood:
                     title = "KRİZ 3: SEL";
-                    body = "Deniz yükseliyor! Alçak vadiler sular altında: sudaki birimler <b>boğulur</b>, binalar batar.\nSadece yüksek platolar üretir. Ordular dar taş köprülere sıkışır.";
+                    body = "Deniz yükseliyor! Kıyı ve vadiler sular altında: sudaki birimler <b>boğulur</b>, binalar batar.\nSadece yüksek platolar üretir. Ordular dar taş köprülere sıkışır.";
                     bg = new Color(0.06f, 0.16f, 0.38f, 0.95f);
                     break;
                 case ClimatePhase.FloodRetreat2x:
                     title = "SEL ÇEKİLDİ — VADİLER 2x";
-                    body = "Su çekildi: alçak vadiler kısa süreliğine <b>İKİ KAT</b> verimli.\nVadiye ilk inen takım çok kazanır ama pusuya açık kalır.";
+                    body = "Su çekildi: kıyı vadileri kısa süreliğine <b>İKİ KAT</b> verimli.\nVadiye ilk inen takım çok kazanır ama pusuya açık kalır.";
                     bg = new Color(0.1f, 0.34f, 0.16f, 0.95f);
                     break;
                 default:

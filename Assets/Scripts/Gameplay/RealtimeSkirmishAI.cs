@@ -294,20 +294,42 @@ namespace RTS.Gameplay
             }
         }
 
+        private float _nextBuildAllowedTime;
+
         private void EvaluateEconomyAndBuildings(RTSMatchManager mgr, NetworkBuilding myTH)
         {
             NetPlayerEconomyState ps = mgr.PlayersNet[TeamId];
             NetClimateState c = mgr.ClimateNet.Value;
 
+            bool floodSoon = c.EarlyWarningActive && (ClimatePhase)c.NextPhase == ClimatePhase.Flood;
+            BuildOutpostsOnOwnedNodes(mgr, floodSoon);
+
+            // Prevent AI from spamming buildings as instant defensive meatshields during an active raid!
+            bool baseUnderAttack = false;
+            for (int u = 0; u < NetworkUnit.AllUnits.Count; u++)
+            {
+                var eu = NetworkUnit.AllUnits[u];
+                if (eu == null || !eu.IsSpawned || !TeamRelations.AreEnemies(TeamId, eu.OwnerTeamId.Value)) continue;
+                if ((eu.transform.position - myTH.transform.position).sqrMagnitude <= 30f * 30f)
+                {
+                    baseUnderAttack = true;
+                    break;
+                }
+            }
+
             bool deployed = myTH.CurrentTHState == TownHallState.Deployed;
+            if (baseUnderAttack || Time.time < _nextBuildAllowedTime)
+                return;
+
             if (deployed && ps.SupplyCap < mgr.Config.MaxSupplyCap && ps.CurrentSupply + 2.2f >= ps.SupplyCap &&
                 BaseLayoutPlanner.TryFindBuildSpot(myTH, BuildingType.NomadYurt, out Vector3 yurtSpot))
             {
-                mgr.ServerTryConstructBuilding(TeamId, BuildingType.NomadYurt, yurtSpot);
+                if (mgr.ServerTryConstructBuilding(TeamId, BuildingType.NomadYurt, yurtSpot))
+                {
+                    _nextBuildAllowedTime = Time.time + 4.5f;
+                    return;
+                }
             }
-
-            bool floodSoon = c.EarlyWarningActive && (ClimatePhase)c.NextPhase == ClimatePhase.Flood;
-            BuildOutpostsOnOwnedNodes(mgr, floodSoon);
 
             bool winterSoon = mgr.CurrentPhase == ClimatePhase.WinterFreeze ||
                               (c.EarlyWarningActive && (ClimatePhase)c.NextPhase == ClimatePhase.WinterFreeze) ||
@@ -317,7 +339,11 @@ namespace RTS.Gameplay
                 !mgr.IsNearFriendlyHearth(TeamId, myTH.transform.position, 26f) &&
                 BaseLayoutPlanner.TryFindBuildSpot(myTH, BuildingType.Hearth, out Vector3 hearthSpot))
             {
-                mgr.ServerTryConstructBuilding(TeamId, BuildingType.Hearth, hearthSpot);
+                if (mgr.ServerTryConstructBuilding(TeamId, BuildingType.Hearth, hearthSpot))
+                {
+                    _nextBuildAllowedTime = Time.time + 5.0f;
+                    return;
+                }
             }
 
             int warCamps = 0, towers = 0;
@@ -332,13 +358,54 @@ namespace RTS.Gameplay
             int desiredCamps = ps.SupplyCap >= 18 && ps.Timber > 85f ? 2 : 1;
             if (warCamps < desiredCamps && deployed &&
                 BaseLayoutPlanner.TryFindBuildSpot(myTH, BuildingType.WarCamp, out Vector3 campSpot))
-                mgr.ServerTryConstructBuilding(TeamId, BuildingType.WarCamp, campSpot);
+            {
+                if (mgr.ServerTryConstructBuilding(TeamId, BuildingType.WarCamp, campSpot))
+                {
+                    _nextBuildAllowedTime = Time.time + 5.5f;
+                    return;
+                }
+            }
 
-            int maxTowers = Archetype == AIArchetype.Highlander ? 3 : 2;
-            if ((Archetype == AIArchetype.Highlander || Archetype == AIArchetype.Warlord) && ps.Timber > 100f &&
-                towers < maxTowers && deployed &&
-                BaseLayoutPlanner.TryFindBuildSpot(myTH, BuildingType.Watchtower, out Vector3 towerSpot))
-                mgr.ServerTryConstructBuilding(TeamId, BuildingType.Watchtower, towerSpot);
+            // Watchtower tradeoffs: expensive in Gold (55G), capped at 3, static around Town Hall, 10s warmup.
+            // 1) Demolish abandoned towers left >55m behind after migrating to recover 50% resources & cap slot.
+            if (deployed)
+            {
+                for (int i = NetworkBuilding.AllBuildings.Count - 1; i >= 0; i--)
+                {
+                    var b = NetworkBuilding.AllBuildings[i];
+                    if (b == null || !b.IsSpawned || b.OwnerTeamId.Value != TeamId || b.BType != BuildingType.Watchtower) continue;
+                    Vector2 d = new Vector2(b.transform.position.x - myTH.transform.position.x, b.transform.position.z - myTH.transform.position.z);
+                    if (d.sqrMagnitude > 55f * 55f)
+                    {
+                        mgr.ServerTryDemolishBuilding(TeamId, b);
+                        towers = Mathf.Max(0, towers - 1);
+                    }
+                }
+            }
+
+            // 2) Only invest 55 Gold in a defensive tower when we already have an army and surplus Gold
+            //    so we never starve Rangers/Raiders or line upgrades!
+            int maxTowers = Archetype == AIArchetype.Highlander ? Mathf.Min(3, mgr.Config.MaxWatchtowers)
+                          : Archetype == AIArchetype.Warlord ? Mathf.Min(2, mgr.Config.MaxWatchtowers)
+                          : Archetype == AIArchetype.NomadKing ? 1
+                          : 0; // Outrider prefers mobile Raiders over static towers
+            float goldReserve = Archetype == AIArchetype.Highlander ? 90f : 135f;
+            int myCombatUnits = 0;
+            for (int u = 0; u < NetworkUnit.AllUnits.Count; u++)
+            {
+                var unit = NetworkUnit.AllUnits[u];
+                if (unit != null && unit.IsSpawned && unit.OwnerTeamId.Value == TeamId && !unit.IsScout.Value)
+                    myCombatUnits++;
+            }
+
+            if (maxTowers > 0 && towers < maxTowers && deployed &&
+                myCombatUnits >= 4 && ps.Timber >= 90f && ps.GoldCoal >= goldReserve &&
+                BaseLayoutPlanner.TryFindBuildSpot(myTH, BuildingType.Watchtower, out Vector3 towerSpot) &&
+                mgr.ValidateWatchtowerPlacement(TeamId, towerSpot, out _))
+            {
+                if (mgr.ServerTryConstructBuilding(TeamId, BuildingType.Watchtower, towerSpot))
+                    _nextBuildAllowedTime = Time.time + 6.0f;
+            }
         }
 
         private void EvaluateUpgradesAndUnits(RTSMatchManager mgr, NetworkBuilding myTH)
