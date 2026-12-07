@@ -104,6 +104,7 @@ namespace RTS.Gameplay
                 es.AddComponent<InputSystemUIInputModule>();
             }
             MatchLaunchConfig.LocalPlayerName = PlayerPrefs.GetString("rts_player_name", "Oyuncu");
+            NetworkPrefabIds.Apply();
             Build();
             RTSMatchManager.LobbyNotice += OnLobbyNotice;
             OnlineSessions.SessionEnded += OnOnlineSessionEnded;
@@ -245,6 +246,20 @@ namespace RTS.Gameplay
             UISkin.MenuItem(c, "AYARLAR", "Ses, ekran ve oyun ayarları.",
                 new Vector2(110f, y - step * 4f), () => ShowScreen(MenuScreen.Settings), _menuDesc, 28);
             UISkin.MenuItem(c, "ÇIKIŞ", "Oyunu kapat.", new Vector2(110f, y - step * 5f - 6f), QuitGame, _menuDesc, 26);
+
+            // Commander name (bottom-left) — sent to the lobby when you host or join
+            Text nameLbl = UISkin.LabelAt(c, "KOMUTAN ADI", 14, FontStyle.Normal, TextAnchor.MiddleLeft, UISkin.GoldDim,
+                new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(112f, 132f), new Vector2(300f, 22f));
+            UISkin.AsTitle(nameLbl);
+            _nameInput = UISkin.Input(c, MatchLaunchConfig.LocalPlayerName, "Adını yaz...", new Vector2(110f, 90f), new Vector2(360f, 46f), 20,
+                new Vector2(0f, 0f));
+            ((RectTransform)_nameInput.transform).pivot = new Vector2(0f, 0.5f);
+            _nameInput.textComponent.color = new Color(0.16f, 0.1f, 0.04f);
+            _nameInput.textComponent.fontSize = 18;
+            _nameInput.onValueChanged.AddListener(v => SaveName(v, false));
+            _nameInput.onEndEdit.AddListener(v => SaveName(v, true));
+            _nameSavedLbl = UISkin.LabelAt(c, "", 13, FontStyle.Normal, TextAnchor.MiddleLeft, new Color(0.6f, 0.9f, 0.55f),
+                new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(484f, 90f), new Vector2(260f, 22f));
 
             // Minimal online status dot only (bottom-left)
             _servicesStatus = UISkin.LabelAt(c, "", 16, FontStyle.Normal, TextAnchor.MiddleLeft, UISkin.TextMuted,
@@ -671,10 +686,36 @@ namespace RTS.Gameplay
             else utp.SetConnectionData(ip, port);
         }
 
+        private InputField _nameInput;
+        private Text _nameSavedLbl;
+
+        private void SaveName(string v, bool final)
+        {
+            string n = string.IsNullOrWhiteSpace(v) ? "" : v.Trim();
+            if (n.Length == 0)
+            {
+                if (final)
+                {
+                    MatchLaunchConfig.LocalPlayerName = "Oyuncu";
+                    if (_nameInput != null) _nameInput.SetTextWithoutNotify("Oyuncu");
+                }
+                return;
+            }
+            MatchLaunchConfig.LocalPlayerName = n;
+            PlayerPrefs.SetString("rts_player_name", n);
+            if (final)
+            {
+                PlayerPrefs.Save();
+                if (_nameSavedLbl != null) _nameSavedLbl.text = "✓ Kaydedildi";
+            }
+        }
+
         private void CommitName()
         {
+            if (_nameInput != null) SaveName(_nameInput.text, true);
             if (string.IsNullOrWhiteSpace(MatchLaunchConfig.LocalPlayerName))
                 MatchLaunchConfig.LocalPlayerName = "Oyuncu";
+            NetworkPrefabIds.Apply();
         }
 
         private void StartLocal(LaunchMode mode)
