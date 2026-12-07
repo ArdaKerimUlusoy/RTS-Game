@@ -49,6 +49,10 @@ namespace RTS.Gameplay
         private int _followTeam = -1;
         private float _topRefresh;
         private readonly Image[] _speedBtnImgs = new Image[3];
+        private readonly Button[] _speedBtns = new Button[6];
+
+        /// <summary>True while the single-player ESC pause holds Time.timeScale at 0.</summary>
+        public static bool IsTimePaused { get; private set; }
 
         // sub-event pill (hangs under the bar, right of the centre tab)
         private GameObject _subEventPill;
@@ -189,6 +193,7 @@ namespace RTS.Gameplay
             if (Instance == this) Instance = null;
             IsPauseMenuOpen = false;
             RTSPlayerController.InputBlocked = false;
+            IsTimePaused = false;
         }
 
         private void Start()
@@ -453,6 +458,7 @@ namespace RTS.Gameplay
                 Button sb = UISkin.Button(b, $"{sp:0}x", new Vector2(-252f + s * 44f, 2f), new Vector2(40f, 30f), () => SetGameSpeed(sp), fontSize: 13,
                     anchor: new Vector2(1f, 0.5f));
                 _speedBtnImgs[s] = sb.GetComponent<Image>();
+                _speedBtns[s] = sb;
             }
             Button menu = UISkin.Button(b, "MENÜ", new Vector2(-72f, 2f), new Vector2(120f, 34f), () => SetPauseMenu(true), primary: true, fontSize: 15,
                 anchor: new Vector2(1f, 0.5f));
@@ -467,8 +473,16 @@ namespace RTS.Gameplay
 
         private void SetGameSpeed(float s)
         {
-            if (_pausedTime) _speedBeforePause = s;
-            else Time.timeScale = s;
+            // Only the host may change the speed; it is synced to every player through RTSMatchManager.GameSpeed
+            RTSMatchManager mgr = RTSMatchManager.Instance;
+            if (mgr == null || !mgr.IsSpawned) return;
+            if (!mgr.IsServer)
+            {
+                ShowPlayerToast("Oyun hızını sadece lobi kurucusu değiştirebilir.", true);
+                return;
+            }
+            mgr.ServerSetGameSpeed(s);
+            _speedBeforePause = s;
         }
 
         // ---------------------------------------------------------------- PLAYER LIST
@@ -758,7 +772,7 @@ namespace RTS.Gameplay
             for (int s = 0; s < 3; s++)
             {
                 float sp = speeds[s];
-                UISkin.Button(t, $"{sp:0}x", new Vector2(18f + s * 62f, y - step * 2f), new Vector2(56f, 40f), () => SetGameSpeed(sp), fontSize: 15,
+                _speedBtns[3 + s] = UISkin.Button(t, $"{sp:0}x", new Vector2(18f + s * 62f, y - step * 2f), new Vector2(56f, 40f), () => SetGameSpeed(sp), fontSize: 15,
                     anchor: new Vector2(0.5f, 1f));
             }
 
@@ -853,6 +867,7 @@ namespace RTS.Gameplay
                     _speedBeforePause = Time.timeScale > 0.01f ? Time.timeScale : 1f;
                     Time.timeScale = 0f;
                     _pausedTime = true;
+                    IsTimePaused = true;
                 }
                 if (RTSCameraController.Instance != null) RTSCameraController.Instance.enabled = false;
             }
@@ -860,8 +875,10 @@ namespace RTS.Gameplay
             {
                 if (_pausedTime)
                 {
-                    Time.timeScale = _speedBeforePause;
                     _pausedTime = false;
+                    IsTimePaused = false;
+                    Time.timeScale = RTSMatchManager.Instance != null && RTSMatchManager.Instance.IsSpawned
+                        ? Mathf.Max(0.05f, RTSMatchManager.Instance.GameSpeed.Value) : _speedBeforePause;
                 }
                 if (RTSCameraController.Instance != null) RTSCameraController.Instance.enabled = true;
             }
@@ -1120,12 +1137,15 @@ namespace RTS.Gameplay
             }
 
             // speed button highlight
-            float ts = _pausedTime ? _speedBeforePause : Time.timeScale;
+            float ts = mgr.GameSpeed.Value;
+            bool canSpeed = mgr.IsServer;
             for (int s = 0; s < 3; s++)
             {
                 float sp = s == 0 ? 1f : s == 1 ? 2f : 4f;
                 _speedBtnImgs[s].color = Mathf.Approximately(ts, sp) ? new Color(0.78f, 0.62f, 0.32f) : UISkin.Slate;
             }
+            for (int s = 0; s < _speedBtns.Length; s++)
+                if (_speedBtns[s] != null && _speedBtns[s].interactable != canSpeed) _speedBtns[s].interactable = canSpeed;
 
             _topRefresh -= Time.unscaledDeltaTime;
             if (_topRefresh > 0f && _hoverRes < 0) return;

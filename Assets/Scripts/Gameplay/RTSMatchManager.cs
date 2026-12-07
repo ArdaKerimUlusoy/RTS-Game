@@ -44,6 +44,24 @@ namespace RTS.Gameplay
         public NetworkVariable<Unity.Collections.FixedString64Bytes> SessionNameNet = new NetworkVariable<Unity.Collections.FixedString64Bytes>();
         public NetworkVariable<float> MatchClock = new NetworkVariable<float>(0f);
 
+        /// <summary>Game speed (1x / 2x / 4x). Only the host (server) writes it; every peer applies it to Time.timeScale.</summary>
+        public NetworkVariable<float> GameSpeed = new NetworkVariable<float>(1f);
+
+        /// <summary>Host only: change the match speed for everyone.</summary>
+        public void ServerSetGameSpeed(float speed)
+        {
+            if (!IsServer || !IsSpawned) return;
+            GameSpeed.Value = Mathf.Clamp(speed, 0.5f, 8f);
+        }
+
+        private void LateUpdate()
+        {
+            // Every peer follows the host's speed (a local single-player pause from the ESC menu keeps priority)
+            if (!IsSpawned || NorthgardHUD.IsTimePaused) return;
+            float want = MatchStarted.Value ? Mathf.Max(0.05f, GameSpeed.Value) : 1f;
+            if (Mathf.Abs(Time.timeScale - want) > 0.001f) Time.timeScale = want;
+        }
+
         /// <summary>Raised on every peer when the server sends a lobby / match notice (errors, "X joined"...).</summary>
         public static event System.Action<string, bool> LobbyNotice;
 
