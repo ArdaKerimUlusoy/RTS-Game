@@ -16,7 +16,7 @@ namespace RTS.EditorTools
     public static class KayKitHexTerrainBuilder
     {
         public const float HexWidth = 4f;          // flat-to-flat (x)
-        public const string TerrainRootName = "KayKitHexTerrain_v2"; // bump to force a rebuild in open scenes
+        public const string TerrainRootName = "KayKitHexTerrain_v3"; // bump to force a rebuild in open scenes
         private const float Quant = 0.1f;          // height terracing step
         private const float VisualDrop = 0.12f;    // hex tops sit just under the real walkable surface so rings, discs & feet never z-fight
 
@@ -164,6 +164,8 @@ namespace RTS.EditorTools
                 }
             }
 
+            SinkColumnsUnderDecks(g);
+
             // ---------------- Meshes (chunked) ----------------
             Transform root = new GameObject(TerrainRootName).transform;
             root.SetParent(parent, false);
@@ -206,6 +208,59 @@ namespace RTS.EditorTools
             ter.drawTreesAndFoliage = false;
             EditorUtility.SetDirty(ter);
             return g;
+        }
+
+        // Bridge decks, abutment ramps and the crown causeways are straight slabs; where the island rises under
+        // them the hex columns used to poke through the road (grass growing out of the bridge). Every column that
+        // touches a deck is lowered just below that deck so the road stays visible and continuous.
+        private const float DeckClearance = 0.3f;
+
+        private static bool IsDeck(Collider col)
+        {
+            if (col == null || col is TerrainCollider) return false;
+            string n = col.gameObject.name;
+            if (n.Contains("Parapet") || n.Contains("Pier") || n.Contains("Ice")) return false;
+            if (n.Contains("Deck") || n.Contains("Ramp")) return true;
+            Transform p = col.transform.parent;
+            return p != null && !p.name.Contains("Ice") && (p.name.Contains("Bridge") || p.name.Contains("Causeway")) && !n.Contains("Sign");
+        }
+
+        private static void SinkColumnsUnderDecks(Grid g)
+        {
+            Physics.SyncTransforms();
+            var hits = new RaycastHit[16];
+            var probe = new Vector3[7];
+            int sunk = 0;
+            for (int r = 0; r < g.Rows; r++)
+                for (int c = 0; c < g.Cols; c++)
+                {
+                    float h = g.H[c, r];
+                    if (float.IsNaN(h)) continue;
+                    Vector3 ctr = g.Center(c, r);
+                    probe[0] = ctr;
+                    for (int k = 0; k < 6; k++)
+                    {
+                        float a = (30f + 60f * k) * Mathf.Deg2Rad;
+                        probe[k + 1] = ctr + new Vector3(Mathf.Cos(a), 0f, Mathf.Sin(a)) * (g.S * 0.9f);
+                    }
+
+                    float deckTop = float.PositiveInfinity;
+                    for (int pi = 0; pi < probe.Length; pi++)
+                    {
+                        int n = Physics.RaycastNonAlloc(new Vector3(probe[pi].x, 120f, probe[pi].z), Vector3.down, hits, 160f,
+                                                        ~0, QueryTriggerInteraction.Ignore);
+                        for (int i = 0; i < n; i++)
+                            if (IsDeck(hits[i].collider) && hits[i].point.y < deckTop) deckTop = hits[i].point.y;
+                    }
+                    if (float.IsPositiveInfinity(deckTop)) continue;
+                    float cap = deckTop - DeckClearance;
+                    if (h > cap)
+                    {
+                        g.H[c, r] = cap;
+                        sunk++;
+                    }
+                }
+            if (sunk > 0) Debug.Log($"[KayKit] {sunk} hex sütunu köprü/geçit yollarının altına indirildi.");
         }
 
         private static Mesh BuildChunk(Grid g, int c0, int r0, int c1, int r1)

@@ -254,7 +254,7 @@ namespace RTS.Gameplay
             _nameInput = UISkin.Input(c, MatchLaunchConfig.LocalPlayerName, "Adını yaz...", new Vector2(110f, 90f), new Vector2(360f, 46f), 20,
                 new Vector2(0f, 0f));
             ((RectTransform)_nameInput.transform).pivot = new Vector2(0f, 0.5f);
-            _nameInput.textComponent.color = new Color(0.16f, 0.1f, 0.04f);
+            _nameInput.textComponent.color = Color.white;
             _nameInput.textComponent.fontSize = 18;
             _nameInput.onValueChanged.AddListener(v => SaveName(v, false));
             _nameInput.onEndEdit.AddListener(v => SaveName(v, true));

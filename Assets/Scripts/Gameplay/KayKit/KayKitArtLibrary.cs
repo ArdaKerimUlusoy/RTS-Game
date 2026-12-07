@@ -128,20 +128,26 @@ namespace RTS.Gameplay
         public static GameObject Spawn(GameObject prefab, Transform parent, Vector3 localPos, float yaw, float targetSize, Fit fit, string name = "KayKitSkin")
         {
             if (prefab == null || parent == null) return null;
-            GameObject go = Object.Instantiate(prefab, parent, false);
-            go.name = name;
-            go.layer = parent.gameObject.layer;
-            // Keep the importer's root rotation/scale (axis conversion), then add our yaw + uniform fit scale
+            // Keep the importer's root rotation/scale (axis conversion), then add our yaw + uniform fit scale.
+            // Measure BEFORE parenting, at the world origin: on network clients the parent is often still at
+            // scale ~0 when it spawns (pop-in tween / NetworkTransform), which made parent-space measuring
+            // return 0 and left the models at raw FBX size (tiny buildings, invisible units).
             Quaternion baseRot = prefab.transform.localRotation;
             Vector3 baseScale = prefab.transform.localScale;
-            go.transform.localPosition = localPos;
-            go.transform.localRotation = Quaternion.Euler(0f, yaw, 0f) * baseRot;
+            Quaternion rot = Quaternion.Euler(0f, yaw, 0f) * baseRot;
+            GameObject go = Object.Instantiate(prefab, Vector3.zero, rot);
+            go.name = name;
             go.transform.localScale = baseScale;
             StripColliders(go);
 
-            Bounds b = LocalBounds(go.transform, parent);
+            Bounds b = LocalBounds(go.transform, null);
             float measured = fit == Fit.Height ? b.size.y : Mathf.Max(b.size.x, b.size.z);
             float s = measured > 0.0001f ? targetSize / measured : 1f;
+
+            go.transform.SetParent(parent, false);
+            go.layer = parent.gameObject.layer;
+            go.transform.localPosition = localPos;
+            go.transform.localRotation = rot;
             go.transform.localScale = baseScale * s;
 
             KayKitSkinMarker m = go.GetComponent<KayKitSkinMarker>();

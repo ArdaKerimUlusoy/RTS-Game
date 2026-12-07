@@ -36,6 +36,18 @@ namespace RTS.Gameplay
         private LineRenderer[] _caravanLines;
         private LineRenderer _subEventLine;
 
+        // Extra per-order army lines (index 0 of each team reuses _armyLines / _armyTargetRings)
+        private readonly List<LineRenderer>[] _extraArmyLines = { new List<LineRenderer>(), new List<LineRenderer>(), new List<LineRenderer>(), new List<LineRenderer>() };
+        private readonly List<Transform>[] _extraArmyRings = { new List<Transform>(), new List<Transform>(), new List<Transform>(), new List<Transform>() };
+        private struct OrderGroup
+        {
+            public Vector3 Dest;
+            public Vector3 Sum;
+            public int Count;
+        }
+        private readonly List<OrderGroup> _groups = new List<OrderGroup>();
+        private const float OrderGroupRadius = 4.5f;
+
         private void Awake()
         {
             Instance = this;
@@ -69,21 +81,57 @@ namespace RTS.Gameplay
                 _scoutLines[i] = CreateLine($"ScoutVector_T{i}", Color.Lerp(c, Color.cyan, 0.45f), 0.20f, 0.10f);
                 _caravanLines[i] = CreateLine($"CaravanVector_T{i}", Color.Lerp(c, Color.white, 0.35f), 0.45f, 0.25f);
 
-                GameObject ring = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
-                ring.name = $"ArmyTargetBeacon_T{i}";
-                ring.transform.SetParent(transform, false);
-                ring.transform.localScale = new Vector3(3.2f, 0.06f, 3.2f);
-                Collider col = ring.GetComponent<Collider>();
-                if (col != null) Destroy(col);
-                Renderer r = ring.GetComponent<Renderer>();
-                r.sharedMaterial = new Material(_unlitLineMat);
-                Color rc = new Color(c.r, c.g, c.b, 0.85f);
-                RTSTeamColors.ApplyColor(r, rc);
-                ring.SetActive(false);
-                _armyTargetRings[i] = ring.transform;
+                _armyTargetRings[i] = CreateRing($"ArmyTargetBeacon_T{i}", c);
             }
 
             _subEventLine = CreateLine("MuffaloMigrationPath", new Color(1f, 0.78f, 0.25f), 0.45f, 0.22f);
+        }
+
+        private Transform CreateRing(string name, Color c)
+        {
+            GameObject ring = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            ring.name = name;
+            ring.transform.SetParent(transform, false);
+            ring.transform.localScale = new Vector3(3.2f, 0.06f, 3.2f);
+            Collider col = ring.GetComponent<Collider>();
+            if (col != null) Destroy(col);
+            Renderer r = ring.GetComponent<Renderer>();
+            r.sharedMaterial = new Material(_unlitLineMat);
+            RTSTeamColors.ApplyColor(r, new Color(c.r, c.g, c.b, 0.85f));
+            ring.SetActive(false);
+            return ring.transform;
+        }
+
+        private LineRenderer ArmyLine(int team, int index)
+        {
+            if (index == 0) return _armyLines[team];
+            List<LineRenderer> pool = _extraArmyLines[team];
+            while (pool.Count < index)
+                pool.Add(CreateLine($"ArmyVector_T{team}_{pool.Count + 1}", RTSTeamColors.GetColor(team), 0.38f, 0.16f));
+            return pool[index - 1];
+        }
+
+        private Transform ArmyRing(int team, int index)
+        {
+            if (index == 0) return _armyTargetRings[team];
+            List<Transform> pool = _extraArmyRings[team];
+            while (pool.Count < index)
+                pool.Add(CreateRing($"ArmyTargetBeacon_T{team}_{pool.Count + 1}", RTSTeamColors.GetColor(team)));
+            return pool[index - 1];
+        }
+
+        private void HideArmyVectorsFrom(int team, int first)
+        {
+            for (int i = first; i <= _extraArmyLines[team].Count; i++)
+            {
+                LineRenderer lr = i == 0 ? _armyLines[team] : _extraArmyLines[team][i - 1];
+                if (lr != null && lr.enabled) lr.enabled = false;
+            }
+            for (int i = first; i <= _extraArmyRings[team].Count; i++)
+            {
+                Transform t = i == 0 ? _armyTargetRings[team] : _extraArmyRings[team][i - 1];
+                if (t != null && t.gameObject.activeSelf) t.gameObject.SetActive(false);
+            }
         }
 
         private LineRenderer CreateLine(string name, Color col, float startW, float endW)
@@ -192,13 +240,10 @@ namespace RTS.Gameplay
 
             for (int team = 0; team < 4; team++)
             {
-                // 1. Main Combat Squad Centroid -> Average Move Destination
-                Vector3 armySum = Vector3.zero;
-                Vector3 targetSum = Vector3.zero;
-                int movingCombatCount = 0;
-
+                // 1. One movement vector per ORDER: units sent to the same spot share a line that starts at their own
+                //    centroid; a unit ordered somewhere else gets its own line starting at its feet.
                 NetworkUnit scoutUnit = null;
-
+                _groups.Clear();
                 for (int i = 0; i < NetworkUnit.AllUnits.Count; i++)
                 {
                     NetworkUnit u = NetworkUnit.AllUnits[i];
@@ -210,36 +255,38 @@ namespace RTS.Gameplay
                         continue;
                     }
 
-                    if (u.HasActiveMoveIndicator(out Vector3 dest))
+                    if (!u.HasActiveMoveIndicator(out Vector3 dest)) continue;
+                    int gi = -1;
+                    for (int g = 0; g < _groups.Count; g++)
+                        if ((_groups[g].Dest - dest).sqrMagnitude < OrderGroupRadius * OrderGroupRadius) { gi = g; break; }
+                    if (gi < 0)
                     {
-                        armySum += u.transform.position;
-                        targetSum += dest;
-                        movingCombatCount++;
-                    }
-                }
-
-                if (movingCombatCount > 0)
-                {
-                    Vector3 from = armySum / movingCombatCount + Vector3.up * 0.55f;
-                    Vector3 to = targetSum / movingCombatCount + Vector3.up * 0.55f;
-                    if ((to - from).sqrMagnitude > 6f)
-                    {
-                        SetCurvedLine(_armyLines[team], from, to, 1.4f);
-                        _armyTargetRings[team].gameObject.SetActive(true);
-                        _armyTargetRings[team].position = new Vector3(to.x, to.y - 0.4f, to.z);
-                        _armyTargetRings[team].localScale = new Vector3(pulseScale, 0.06f, pulseScale);
+                        _groups.Add(new OrderGroup { Dest = dest, Sum = u.transform.position, Count = 1 });
                     }
                     else
                     {
-                        _armyLines[team].enabled = false;
-                        _armyTargetRings[team].gameObject.SetActive(false);
+                        OrderGroup og = _groups[gi];
+                        og.Sum += u.transform.position;
+                        og.Count++;
+                        _groups[gi] = og;
                     }
                 }
-                else
+
+                int used = 0;
+                for (int g = 0; g < _groups.Count; g++)
                 {
-                    _armyLines[team].enabled = false;
-                    _armyTargetRings[team].gameObject.SetActive(false);
+                    Vector3 from = _groups[g].Sum / _groups[g].Count + Vector3.up * 0.55f;
+                    Vector3 to = _groups[g].Dest + Vector3.up * 0.55f;
+                    if ((to - from).sqrMagnitude <= 4f) continue;
+                    LineRenderer lr = ArmyLine(team, used);
+                    Transform ring = ArmyRing(team, used);
+                    used++;
+                    SetCurvedLine(lr, from, to, Mathf.Clamp(Vector3.Distance(from, to) * 0.08f, 0.5f, 1.4f));
+                    ring.gameObject.SetActive(true);
+                    ring.position = new Vector3(to.x, to.y - 0.4f, to.z);
+                    ring.localScale = new Vector3(pulseScale, 0.06f, pulseScale);
                 }
+                HideArmyVectorsFrom(team, used);
 
                 // 2. Scout Recon Vector!
                 if (scoutUnit != null && scoutUnit.HasActiveMoveIndicator(out Vector3 scoutDest) &&
@@ -310,6 +357,7 @@ namespace RTS.Gameplay
                 if (_scoutLines[i] != null) _scoutLines[i].enabled = false;
                 if (_caravanLines[i] != null) _caravanLines[i].enabled = false;
                 if (_armyTargetRings[i] != null) _armyTargetRings[i].gameObject.SetActive(false);
+                HideArmyVectorsFrom(i, 0);
             }
             if (_subEventLine != null) _subEventLine.enabled = false;
         }

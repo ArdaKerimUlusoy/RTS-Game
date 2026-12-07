@@ -29,7 +29,11 @@ namespace RTS.Gameplay
             {
                 _capturedBase = true;
                 _baseScale = transform.localScale;
-                if (_baseScale.sqrMagnitude < 0.0001f)
+                // A network client receives objects with the server's *current* scale. When the server has just
+                // started its own pop-in, that is 2 % of the real size -> capturing it made every building and
+                // unit stay tiny on joining players. A uniformly ~zero scale is never a real base: use 1.
+                float maxAxis = Mathf.Max(Mathf.Abs(_baseScale.x), Mathf.Max(Mathf.Abs(_baseScale.y), Mathf.Abs(_baseScale.z)));
+                if (maxAxis < 0.06f)
                     _baseScale = Vector3.one;
             }
         }
