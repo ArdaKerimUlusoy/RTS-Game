@@ -308,21 +308,25 @@ namespace RTS.Gameplay
                 NetworkBuilding myTH = FindTeamTownHall(myTeam);
                 if (myTH != null && RTSCameraController.Instance != null)
                     RTSCameraController.Instance.FocusWorldPoint(myTH.transform.position);
+                // At match start the camp is a packed caravan: Space also starts picking its spot
+                if (myTH != null && myTH.AwaitingFirstDeploy.Value)
+                    TryBeginPlacementMode(myTeam, PlacementCommandMode.RelocateNomadCamp);
             }
 
             // Unit Crafting Hotkeys: Z = Kalkanli, X = Okcu, C = Akinci
-            if (kb.zKey.wasPressedThisFrame) RTSMatchManager.Instance.QueueUnitRpc(myTeam, (int)UnitType.Vanguard);
-            if (kb.xKey.wasPressedThisFrame) RTSMatchManager.Instance.QueueUnitRpc(myTeam, (int)UnitType.Ranger);
-            if (kb.cKey.wasPressedThisFrame) RTSMatchManager.Instance.QueueUnitRpc(myTeam, (int)UnitType.Raider);
+            // (keys of buttons the guide has not revealed yet do nothing)
+            if (kb.zKey.wasPressedThisFrame && !NorthgardHUD.IsActionLocked(0)) RTSMatchManager.Instance.QueueUnitRpc(myTeam, (int)UnitType.Vanguard);
+            if (kb.xKey.wasPressedThisFrame && !NorthgardHUD.IsActionLocked(1)) RTSMatchManager.Instance.QueueUnitRpc(myTeam, (int)UnitType.Ranger);
+            if (kb.cKey.wasPressedThisFrame && !NorthgardHUD.IsActionLocked(2)) RTSMatchManager.Instance.QueueUnitRpc(myTeam, (int)UnitType.Raider);
 
             // Building & Nomad Placement Hotkeys (Q / E / T / G / Y — leaves WASD for camera & 1..9 for Control Groups!)
-            if (kb.qKey.wasPressedThisFrame) TryBeginPlacementMode(myTeam, PlacementCommandMode.BuildNomadYurt);
-            if (kb.eKey.wasPressedThisFrame) TryBeginPlacementMode(myTeam, PlacementCommandMode.BuildResourceOutpost);
-            if (kb.tKey.wasPressedThisFrame) TryBeginPlacementMode(myTeam, PlacementCommandMode.BuildWarCamp);
-            if (kb.gKey.wasPressedThisFrame) TryBeginPlacementMode(myTeam, PlacementCommandMode.BuildHearth);
-            if (kb.yKey.wasPressedThisFrame) TryBeginPlacementMode(myTeam, PlacementCommandMode.BuildWatchtower);
-            if (kb.rKey.wasPressedThisFrame) TryBeginPlacementMode(myTeam, PlacementCommandMode.RelocateNomadCamp);
-            if (kb.vKey.wasPressedThisFrame) RTSMatchManager.Instance.SalvageLowlandOutpostsRpc(myTeam);
+            if (kb.qKey.wasPressedThisFrame && !NorthgardHUD.IsActionLocked(3)) TryBeginPlacementMode(myTeam, PlacementCommandMode.BuildNomadYurt);
+            if (kb.eKey.wasPressedThisFrame && !NorthgardHUD.IsActionLocked(4)) TryBeginPlacementMode(myTeam, PlacementCommandMode.BuildResourceOutpost);
+            if (kb.tKey.wasPressedThisFrame && !NorthgardHUD.IsActionLocked(5)) TryBeginPlacementMode(myTeam, PlacementCommandMode.BuildWarCamp);
+            if (kb.gKey.wasPressedThisFrame && !NorthgardHUD.IsActionLocked(6)) TryBeginPlacementMode(myTeam, PlacementCommandMode.BuildHearth);
+            if (kb.yKey.wasPressedThisFrame && !NorthgardHUD.IsActionLocked(7)) TryBeginPlacementMode(myTeam, PlacementCommandMode.BuildWatchtower);
+            if (kb.rKey.wasPressedThisFrame && !NorthgardHUD.IsActionLocked(8)) TryBeginPlacementMode(myTeam, PlacementCommandMode.RelocateNomadCamp);
+            if (kb.vKey.wasPressedThisFrame && !NorthgardHUD.IsActionLocked(9)) RTSMatchManager.Instance.SalvageLowlandOutpostsRpc(myTeam);
 
             if (SelectedBuilding != null && !SelectedBuilding.IsSpawned)
                 SelectedBuilding = null;
@@ -676,6 +680,7 @@ namespace RTS.Gameplay
             {
                 NetworkUnit u = NetworkUnit.AllUnits[i];
                 if (u == null || !u.IsSpawned || !TeamRelations.AreEnemies(myTeam, u.OwnerTeamId.Value)) continue;
+                if (FogOfWar.IsHidden(u)) continue; // never reveal units hidden by the fog
                 Vector3 sp = cam.WorldToScreenPoint(u.transform.position + Vector3.up * 1.1f);
                 if (sp.z < 0f) continue;
                 float dSq = (new Vector2(sp.x, sp.y) - screenPos).sqrMagnitude;
@@ -692,6 +697,7 @@ namespace RTS.Gameplay
             {
                 NetworkBuilding b = NetworkBuilding.AllBuildings[i];
                 if (b == null || !b.IsSpawned || !TeamRelations.AreEnemies(myTeam, b.OwnerTeamId.Value)) continue;
+                if (FogOfWar.IsHidden(b)) continue;
                 Vector3 sp = cam.WorldToScreenPoint(b.transform.position + Vector3.up * 2.2f);
                 if (sp.z < 0f) continue;
                 float dSq = (new Vector2(sp.x, sp.y) - screenPos).sqrMagnitude;

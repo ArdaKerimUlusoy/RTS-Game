@@ -1,29 +1,30 @@
-UI icons: game-icons.net (https://game-icons.net), CC BY 3.0 — authors Lorc, Delapouite, Cathelineau, Willdabeast.
-Fonts: Cinzel (Natanael Gama) and Source Sans 3 (Adobe), SIL Open Font License 1.1 — see Fonts/*_OFL.txt.
-Frames, buttons and medallions: generated for this project.
+UI icons: game-icons.net (https://game-icons.net), CC BY 3.0, authors Lorc, Delapouite, sbed. Recoloured flat versions.
+Fonts: Barlow and Barlow Condensed (Jeremy Tribby), SIL Open Font License 1.1, see Fonts/Barlow_OFL.txt.
+Older fonts kept for the menus: Cinzel (Natanael Gama) and Source Sans 3 (Adobe), SIL OFL 1.1.
+Panels and buttons: flat colours drawn in code (UISkin).
 
 res_food.png  <-  game-icons.net/lorc/wheat
 res_wood.png  <-  game-icons.net/delapouite/wood-pile
-res_gold.png  <-  game-icons.net/willdabeast/gold-bar
-res_pop.png  <-  game-icons.net/delapouite/house
+res_gold.png  <-  game-icons.net/delapouite/two-coins
+res_pop.png  <-  game-icons.net/delapouite/camping-tent
 ico_time.png  <-  game-icons.net/lorc/hourglass
-unit_vanguard.png  <-  game-icons.net/cathelineau/swordman
-unit_ranger.png  <-  game-icons.net/lorc/bowman
-unit_raider.png  <-  game-icons.net/delapouite/cavalry
+unit_vanguard.png  <-  game-icons.net/sbed/shield
+unit_ranger.png  <-  game-icons.net/lorc/pocket-bow
+unit_raider.png  <-  game-icons.net/delapouite/horse-head
 unit_scout.png  <-  game-icons.net/lorc/spyglass
 bld_yurt.png  <-  game-icons.net/delapouite/camping-tent
-bld_outpost.png  <-  game-icons.net/delapouite/barn
+bld_outpost.png  <-  game-icons.net/delapouite/mine-wagon
 bld_warcamp.png  <-  game-icons.net/delapouite/barracks-tent
 bld_hearth.png  <-  game-icons.net/lorc/campfire
 bld_tower.png  <-  game-icons.net/delapouite/watchtower
-act_migrate.png  <-  game-icons.net/delapouite/old-wagon
-act_salvage.png  <-  game-icons.net/lorc/hammer-drop
-upg_shield.png  <-  game-icons.net/lorc/shield-reflect
-upg_volley.png  <-  game-icons.net/lorc/arrow-flights
+act_migrate.png  <-  game-icons.net/delapouite/caravan
+act_salvage.png  <-  game-icons.net/lorc/demolish
+upg_shield.png  <-  game-icons.net/lorc/checked-shield
+upg_volley.png  <-  game-icons.net/lorc/arrow-cluster
 upg_torch.png  <-  game-icons.net/delapouite/torch
 ico_build.png  <-  game-icons.net/lorc/hammer-nails
 ico_units.png  <-  game-icons.net/lorc/crossed-swords
-ico_upgrade.png  <-  game-icons.net/lorc/anvil
-ico_event.png  <-  game-icons.net/lorc/hunting-horn
+ico_upgrade.png  <-  game-icons.net/delapouite/upgrade
+ico_event.png  <-  game-icons.net/lorc/star-swirl
 ico_crown.png  <-  game-icons.net/lorc/crown
 ico_scroll.png  <-  game-icons.net/lorc/scroll-unfurled

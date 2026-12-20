@@ -172,10 +172,13 @@ namespace RTS.Gameplay
 
             // Make room above the taller models: health bar, then role badge, then text label
             if (unit.HealthBarFill != null && unit.HealthBarFill.parent != null)
-                unit.HealthBarFill.parent.localPosition = new Vector3(0f, 3.05f, 0f);
+                unit.HealthBarFill.parent.localPosition = new Vector3(0f, 3.05f + 2.35f * (UnitModelScale - 1f), 0f);
             if (unit.OverheadText != null)
-                unit.OverheadText.transform.localPosition = new Vector3(0f, 4.3f, 0f);
+                unit.OverheadText.transform.localPosition = new Vector3(0f, 4.3f + 2.35f * (UnitModelScale - 1f), 0f);
         }
+
+        /// <summary>Visual size of the KayKit characters (1 = original 2.3 m). Gameplay sizes are unchanged.</summary>
+        public static float UnitModelScale = 1.45f;
 
         /// <summary>KayKit Adventurers characters on each role root, with weapons in the hand slots and a team-tinted cape/shield.</summary>
         private void BuildKayKitModels(NetworkUnit unit, KayKitArtLibrary lib, System.Collections.Generic.List<Renderer> team)
@@ -202,6 +205,7 @@ namespace RTS.Gameplay
             KayKitArtLibrary lib, System.Collections.Generic.List<Renderer> team, GameObject rightHand, GameObject leftHand, string capeName)
         {
             if (prefab == null) return null;
+            height *= UnitModelScale; // readable from the RTS camera height
             GameObject go = KayKitSkin.Spawn(prefab, root, Vector3.zero, 0f, height, KayKitSkin.Fit.Height, "KayKit_" + prefab.name);
             if (go == null) return null;
 
@@ -280,7 +284,7 @@ namespace RTS.Gameplay
 
             GameObject root = new GameObject("RoleBadge");
             root.transform.SetParent(transform, false);
-            root.transform.localPosition = new Vector3(0f, 3.65f, 0f);
+            root.transform.localPosition = new Vector3(0f, 3.65f + 2.35f * (UnitModelScale - 1f), 0f);
             _badge = root.transform;
 
             GameObject bg = GameObject.CreatePrimitive(PrimitiveType.Quad);

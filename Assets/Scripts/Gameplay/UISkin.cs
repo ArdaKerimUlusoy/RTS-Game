@@ -71,63 +71,45 @@ namespace RTS.Gameplay
             return sp;
         }
 
+        // Flat NOMARA skin: solid fills, no borders, bevels, frames or accent lines.
+        public static readonly Color Ink = new Color(0.078f, 0.106f, 0.133f, 0.92f);      // #141B22
+        public static readonly Color InkRaised = new Color(0.122f, 0.165f, 0.208f, 0.96f); // #1F2A35
+        public static readonly Color InkActive = new Color(0.227f, 0.275f, 0.318f, 0.98f); // #3A4651
+        public static readonly Color Ember = new Color(0.878f, 0.482f, 0.224f, 1f);        // #E07B39
+
         private static Sprite TryGetSharpOverride(string name)
         {
             switch (name)
             {
                 case "frame_wood":
-                    return GetSharpSprite("frame_wood",
-                        new Color(0.065f, 0.082f, 0.108f, 0.95f),
-                        new Color(0.56f, 0.47f, 0.28f, 0.90f),
-                        borderPx: 2,
-                        topAccent: new Color(0.82f, 0.69f, 0.42f, 0.95f));
                 case "panel_dark":
-                    return GetSharpSprite("panel_dark",
-                        new Color(0.055f, 0.070f, 0.095f, 0.92f),
-                        new Color(0.28f, 0.33f, 0.40f, 0.85f),
-                        borderPx: 1);
                 case "frame_parchment":
-                    return GetSharpSprite("frame_parchment",
-                        new Color(0.085f, 0.105f, 0.135f, 0.96f),
-                        new Color(0.38f, 0.44f, 0.52f, 0.90f),
-                        borderPx: 1);
+                case "bar_top":
+                case "bar_center":
+                    return GetSharpSprite("flat_ink", Ink, Ink, borderPx: 0);
                 case "slot_frame":
-                    return GetSharpSprite("slot_frame",
-                        new Color(0.085f, 0.108f, 0.142f, 0.96f),
-                        new Color(0.42f, 0.48f, 0.56f, 0.92f),
-                        borderPx: 1);
-                case "btn_stone":
-                    return GetSharpSprite("btn_stone",
-                        new Color(0.14f, 0.17f, 0.22f, 0.96f),
-                        new Color(0.42f, 0.49f, 0.58f, 0.92f),
-                        borderPx: 1);
-                case "btn_gold":
-                    return GetSharpSprite("btn_gold",
-                        new Color(0.76f, 0.60f, 0.28f, 0.98f),
-                        new Color(0.95f, 0.84f, 0.54f, 1.0f),
-                        borderPx: 1);
                 case "btn_round":
-                    return GetSharpSprite("btn_round",
-                        new Color(0.085f, 0.108f, 0.142f, 0.95f),
-                        new Color(0.48f, 0.42f, 0.30f, 0.95f),
-                        borderPx: 2);
+                case "btn_stone":
+                case "btn_rim":
+                    return GetSharpSprite("flat_raised", InkRaised, InkRaised, borderPx: 0);
                 case "btn_round_active":
-                    return GetSharpSprite("btn_round_active",
-                        new Color(0.18f, 0.16f, 0.10f, 0.98f),
-                        new Color(0.94f, 0.80f, 0.46f, 1.0f),
-                        borderPx: 2);
+                    return GetSharpSprite("flat_active", InkActive, InkActive, borderPx: 0);
+                case "btn_gold":
+                    return GetSharpSprite("flat_ember", Ember, Ember, borderPx: 0);
+                case "ribbon":
+                    return GetSharpSprite("flat_white", Color.white, Color.white, borderPx: 0);
                 default:
                     return null;
             }
         }
 
         // AoE IV palette: cream text, muted gold trim, dark slate panels
-        public static readonly Color Gold = new Color(0.94f, 0.80f, 0.50f);
-        public static readonly Color GoldDim = new Color(0.78f, 0.66f, 0.44f);
+        public static readonly Color Gold = new Color(0.945f, 0.922f, 0.867f);   // bone (headings)
+        public static readonly Color GoldDim = new Color(0.663f, 0.639f, 0.588f); // muted labels
         public static readonly Color Parchment = new Color(0.95f, 0.9f, 0.78f);
-        public static readonly Color TextLight = new Color(0.93f, 0.90f, 0.82f);
-        public static readonly Color TextMuted = new Color(0.64f, 0.62f, 0.58f);
-        public static readonly Color Slate = new Color(0.36f, 0.41f, 0.50f);
+        public static readonly Color TextLight = new Color(0.945f, 0.922f, 0.867f);
+        public static readonly Color TextMuted = new Color(0.663f, 0.639f, 0.588f);
+        public static readonly Color Slate = new Color(0.122f, 0.165f, 0.208f);
 
         /// <summary>Body / data font (Source Sans 3 SemiBold). Falls back to Unity's built-in font.</summary>
         public static Font Font
@@ -145,9 +127,11 @@ namespace RTS.Gameplay
         {
             if (s_fontsLoaded && s_font != null && s_titleFont != null) return;
             s_fontsLoaded = true;
-            s_font = Resources.Load<Font>("RTSUI/Fonts/SourceSans3-SemiBold");
+            s_font = Resources.Load<Font>("RTSUI/Fonts/Barlow-Medium");
+            if (s_font == null) s_font = Resources.Load<Font>("RTSUI/Fonts/SourceSans3-SemiBold");
             if (s_font == null) s_font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
-            s_titleFont = Resources.Load<Font>("RTSUI/Fonts/Cinzel-Bold");
+            s_titleFont = Resources.Load<Font>("RTSUI/Fonts/BarlowCondensed-SemiBold");
+            if (s_titleFont == null) s_titleFont = Resources.Load<Font>("RTSUI/Fonts/Cinzel-Bold");
             if (s_titleFont == null) s_titleFont = s_font;
         }
 
@@ -275,7 +259,7 @@ namespace RTS.Gameplay
             if (outline)
             {
                 Outline o = go.AddComponent<Outline>();
-                o.effectColor = new Color(0f, 0f, 0f, 0.75f);
+                o.effectColor = new Color(0f, 0f, 0f, 0.45f);
                 o.effectDistance = new Vector2(1.2f, -1.2f);
             }
             return t;

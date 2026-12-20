@@ -198,8 +198,7 @@ namespace RTS.Gameplay
         public void PlayArrow() => PlayClip(_sfxWorld, "bow_shoot", 0.28f, 0.11f, 0.12f);
         public void PlayMeleeHit()
         {
-            string key = Random.value < 0.35f ? "melee_clash" : (Random.value < 0.5f ? "melee_hit_1" : "melee_hit_2");
-            PlayClip(_sfxWorld, key, 0.30f, 0.12f, 0.14f);
+            // Melee hits are silent on purpose: the metallic "ting" clips were unpleasant in big fights.
         }
         public void PlayClaimReward() => PlayClip(_sfxUi, "claim_reward", 0.78f, 0.25f, 0.05f);
         public void PlayUpgradeDone() => PlayClip(_sfxUi, "upgrade_done", 0.78f, 0.25f, 0.04f);

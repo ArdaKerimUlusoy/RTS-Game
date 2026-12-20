@@ -198,7 +198,7 @@ namespace RTS.Gameplay
             else
             {
                 if (killerTeam >= 0 && killerTeam < 4) _kills[killerTeam]++;
-                string verb = cause == 1 || cause == 2 ? "<color=#FFD36A>  ·»  </color>" : "<color=#FF8A5C>  »  </color>";
+                string verb = cause == 1 || cause == 2 ? "<color=#FFD36A>  »  </color>" : "<color=#FF8A5C>  »  </color>";
                 line = $"{KillerName(killerTeam, killerRole)}{verb}{victim}";
                 key = $"k_{killerTeam}_{killerRole}_{victimTeam}_{victimRole}_{cause}";
             }
@@ -282,7 +282,7 @@ namespace RTS.Gameplay
         {
             string battleStr = battles > 0
                 ? $"<color=#FF8A5C>{battles} aktif çatışma</color>   <color=#9AA7B4>[B] çatışmaya git</color>"
-                : "<color=#9AA7B4>Sakin   ·   [B] çatışmaya git</color>";
+                : "<color=#9AA7B4>Sakin, [B] çatışmaya git</color>";
             _headerText.text = $"<color=#E9CB8B>SAVAŞ AKIŞI</color>     {battleStr}";
 
             StringBuilder sb = new StringBuilder();

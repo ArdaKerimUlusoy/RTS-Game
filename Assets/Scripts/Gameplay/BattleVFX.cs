@@ -366,6 +366,7 @@ namespace RTS.Gameplay
         /// <summary>Attacker-side visual: arrow for Rangers, slash arc for melee.</summary>
         public void PlayAttack(Vector3 from, Vector3 to, int teamId, UnitType role, bool isScout, bool toBuilding)
         {
+            if (FogOfWar.IsPositionHidden(from) && FogOfWar.IsPositionHidden(to)) return;
             Color team = RTSTeamColors.GetColor(teamId);
             if (role == UnitType.Ranger && !isScout)
             {
@@ -397,6 +398,7 @@ namespace RTS.Gameplay
 
         public void PlayUnitHit(NetworkUnit victim, float damage, HitFxFlags flags, Vector3 attackerPos, int attackerRole, int attackerTeam)
         {
+            if (victim != null && FogOfWar.IsPositionHidden(victim.transform.position)) return;
             if (victim == null) return;
             Vector3 victimPos = victim.transform.position;
             int victimTeam = victim.OwnerTeamId.Value;
@@ -422,6 +424,7 @@ namespace RTS.Gameplay
         public void PlayUnitDeath(NetworkUnit unit, Vector3 pos, int victimTeam, int victimRole, bool scout,
                                   int killerTeam, int killerRole, Vector3 killerPos, int cause)
         {
+            if (FogOfWar.IsPositionHidden(pos)) return;
             // cause: 0 melee, 1 ranged, 2 tower, 3 drowned
             float delay = (cause == 1 || cause == 2) ? ArrowFlightTime(killerPos, pos) : 0.04f;
             Color team = RTSTeamColors.GetColor(victimTeam);
@@ -463,6 +466,7 @@ namespace RTS.Gameplay
 
         public void PlayBuildingHit(NetworkBuilding b, float damage, Vector3 attackerPos, bool raider, int attackerRole, int attackerTeam)
         {
+            if (b != null && FogOfWar.IsPositionHidden(b.transform.position)) return;
             if (b == null) return;
             RegisterCombatEvent(b.transform.position, attackerTeam, b.OwnerTeamId.Value);
             bool ranged = attackerRole == (int)UnitType.Ranger;
@@ -509,6 +513,7 @@ namespace RTS.Gameplay
 
         public void PlayBuildingDestroyed(NetworkBuilding b, Vector3 pos, int team, int kind, int killerTeam, int killerRole, bool flooded)
         {
+            if (FogOfWar.IsPositionHidden(pos)) return;
             Bounds bounds = b != null ? GetBounds(b.gameObject) : new Bounds(pos + Vector3.up * 2f, new Vector3(5f, 4f, 5f));
             float k = FxScale(pos);
             Color teamCol = RTSTeamColors.GetColor(team);
@@ -568,11 +573,13 @@ namespace RTS.Gameplay
 
         public void SpawnRing(Vector3 pos, float size, float life, Color col)
         {
+            if (FogOfWar.IsPositionHidden(pos)) return;
             Emit(_ringPS, pos + Vector3.up * 0.2f, Vector3.zero, size * FxScale(pos), life, col);
         }
 
         public void SpawnDustBurst(Vector3 pos, float radius, int count)
         {
+            if (FogOfWar.IsPositionHidden(pos)) return;
             float k = FxScale(pos);
             for (int i = 0; i < count; i++)
             {
@@ -584,6 +591,7 @@ namespace RTS.Gameplay
 
         public void SpawnSparkle(Vector3 pos, Color col, int count)
         {
+            if (FogOfWar.IsPositionHidden(pos)) return;
             float k = FxScale(pos);
             for (int i = 0; i < count; i++)
                 Emit(_emberPS, pos + UnityEngine.Random.insideUnitSphere * 1.2f, Vector3.up * UnityEngine.Random.Range(1.5f, 3.5f) + UnityEngine.Random.insideUnitSphere,
@@ -592,6 +600,7 @@ namespace RTS.Gameplay
 
         public void PlaySplash(Vector3 pos, float strength)
         {
+            if (FogOfWar.IsPositionHidden(pos)) return;
             float k = FxScale(pos);
             Color water = new Color(0.55f, 0.8f, 1f, 0.9f);
             int n = Mathf.RoundToInt(5 * strength);
@@ -717,6 +726,7 @@ namespace RTS.Gameplay
 
         public void SpawnArrow(Vector3 from, Vector3 to, Color tint, float arcHeight)
         {
+            if (FogOfWar.IsPositionHidden(from) && FogOfWar.IsPositionHidden(to)) return;
             RTSAudioManager.Instance?.PlayArrow();
             Arrow a = _arrowPool.Count > 0 ? _arrowPool.Dequeue() : CreateArrow();
             a.Tf.gameObject.SetActive(true);
@@ -844,6 +854,7 @@ namespace RTS.Gameplay
 
         public void SpawnFloatingText(Vector3 pos, string text, Color col, float size, float duration, bool bold)
         {
+            if (FogOfWar.IsPositionHidden(pos)) return;
             if (_texts.Count >= MaxFloatingTexts)
             {
                 // Recycle the oldest so the newest (most relevant) always shows
@@ -983,6 +994,7 @@ namespace RTS.Gameplay
 
         public void RegisterCombatEvent(Vector3 pos, int teamA, int teamB)
         {
+            if (FogOfWar.IsPositionHidden(pos)) return; // battles inside the fog leave no marker
             int mask = 0;
             if (teamA >= 0 && teamA < 4) mask |= 1 << teamA;
             if (teamB >= 0 && teamB < 4) mask |= 1 << teamB;

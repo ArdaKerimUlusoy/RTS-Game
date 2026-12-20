@@ -105,7 +105,18 @@ namespace RTS.Gameplay
             public GameObject Root;
             public Text Label;
             public RectTransform Fill;
+            public Image[] Icons;
         }
+        private readonly Dictionary<NetworkBuilding, int> _lastQueueCount = new Dictionary<NetworkBuilding, int>();
+
+        // counter ("who beats whom") panel next to the units page
+        private GameObject _counterPanel;
+        private Text _counterAdvice;
+        private int _recommendedRole = -1;
+        private float _counterRefresh;
+
+        // captions / badge on the small dock buttons
+        private Text _upgBadge;
         private readonly ProdRow[] _prodRows = new ProdRow[2];
         private Text _prodEmpty;
 
@@ -151,6 +162,18 @@ namespace RTS.Gameplay
         private RectTransform _tutArrow;
         private RectTransform _tutGlow;
         private int _tutStep = -1;          // -1 = not started, 99 = finished
+        private Button _tutActionBtn;
+        private readonly List<GameObject> _resChipRoots = new List<GameObject>();
+        private int _lastUnlockStage = -1;
+
+        // Players who have not finished the guide get the HUD piece by piece (stage = tutorial step).
+        private const string TutorialDoneKey = "NOMARA_TutorialDone";
+        public static bool TutorialDone
+        {
+            get => PlayerPrefs.GetInt(TutorialDoneKey, 0) == 1;
+            set { PlayerPrefs.SetInt(TutorialDoneKey, value ? 1 : 0); PlayerPrefs.Save(); }
+        }
+        private const int StageResources = 1, StageBuildBasic = 2, StageUnits = 4, StageBuildAdvanced = 6, StageUpgrades = 7, StageMigrate = 8;
         private int _tutMinUnits = int.MaxValue;
         private int _tutInitialOutposts = -1;
         private int _tutInitialOwnedNodes = -1;
@@ -200,6 +223,8 @@ namespace RTS.Gameplay
         {
             BuildCanvasHierarchy();
             if (GetComponent<MainMenuUI>() == null) gameObject.AddComponent<MainMenuUI>();
+            if (GetComponent<GameplayAlertsUI>() == null) gameObject.AddComponent<GameplayAlertsUI>();
+            if (GetComponent<FogOfWar>() == null) gameObject.AddComponent<FogOfWar>();
         }
 
         public void ShowMonteCarlo()
@@ -214,7 +239,7 @@ namespace RTS.Gameplay
         public void ShowPlayerToast(string message, bool isError)
         {
             if (_toastBanner == null || string.IsNullOrEmpty(message)) return;
-            _toastText.text = isError ? $"<color=#FF9A7A>!</color>  {message}" : $"<color=#9BE38A>✓</color>  {message}";
+            _toastText.text = message;
             _toastBg.color = isError ? new Color(1f, 0.62f, 0.58f, 1f) : new Color(0.7f, 1f, 0.78f, 1f);
             _toastTimer = ToastDuration;
             _toastGroup.alpha = 1f;
@@ -386,9 +411,8 @@ namespace RTS.Gameplay
                 Text rate = Txt(chip.transform, "", 13, new Color(0.6f, 0.92f, 0.55f), TextAnchor.MiddleLeft,
                     new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(47f, -13f), new Vector2(120f, 18f));
                 _resChips[k] = new ResChip { Amount = amount, Rate = rate };
+                _resChipRoots.Add(chip);
                 UISkin.Hover(chip, () => _hoverRes = idx, () => { if (_hoverRes == idx) _hoverRes = -1; });
-                if (k < 3) Flat("Sep", b, new Color(0.79f, 0.64f, 0.38f, 0.35f), new Vector2(0f, 1f), new Vector2(0.5f, 1f),
-                    new Vector2(10f + k * 176f + 172f, -10f), new Vector2(1f, 30f));
             }
 
             // Hanging centre tab: clock, season, progress, warning
@@ -406,6 +430,7 @@ namespace RTS.Gameplay
             _phaseFill.anchorMin = new Vector2(0f, 0f);
             _phaseFill.anchorMax = new Vector2(0f, 1f);
             _phaseFill.sizeDelta = new Vector2(0f, 0f);
+            track.gameObject.SetActive(false); // no decorative progress line (flat HUD)
             _topNextText = Txt(t, "", 12, UISkin.TextMuted, TextAnchor.MiddleCenter, new Vector2(0.5f, 1f), new Vector2(0.5f, 0.5f),
                 new Vector2(0f, -79f), new Vector2(330f, 16f));
 
@@ -447,9 +472,9 @@ namespace RTS.Gameplay
             // Right: follow (spectator), speed, MENÜ
             _topFollowText = Txt(b, "", 15, UISkin.TextLight, TextAnchor.MiddleRight, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f),
                 new Vector2(-316f, 2f), new Vector2(250f, 30f));
-            _followPrev = UISkin.Button(b, "◄", new Vector2(-582f, 2f), new Vector2(28f, 28f), () => CycleFollow(-1), fontSize: 13,
+            _followPrev = UISkin.Button(b, "<", new Vector2(-582f, 2f), new Vector2(28f, 28f), () => CycleFollow(-1), fontSize: 13,
                 anchor: new Vector2(1f, 0.5f)).gameObject;
-            _followNext = UISkin.Button(b, "►", new Vector2(-296f, 2f), new Vector2(28f, 28f), () => CycleFollow(1), fontSize: 13,
+            _followNext = UISkin.Button(b, ">", new Vector2(-296f, 2f), new Vector2(28f, 28f), () => CycleFollow(1), fontSize: 13,
                 anchor: new Vector2(1f, 0.5f)).gameObject;
             float[] speeds = { 1f, 2f, 4f };
             for (int s = 0; s < 3; s++)
@@ -539,6 +564,13 @@ namespace RTS.Gameplay
             _upgBtn = UISkin.RoundButton(dt, "ico_upgrade", new Vector2(44f, 140f), 54f, () => TogglePage(CmdPage.Upgrades), bl);
             _migrateBtn = UISkin.RoundButton(dt, "act_migrate", new Vector2(112f, 140f), 54f, () => TriggerHumanDeckAction(8), bl);
             _salvageBtn = UISkin.RoundButton(dt, "act_salvage", new Vector2(180f, 140f), 54f, () => TriggerHumanDeckAction(9), bl);
+            DockCaption(_upgBtn, "GELİŞTİR");
+            DockCaption(_migrateBtn, "GÖÇ [R]");
+            DockCaption(_salvageBtn, "SÖK [V]");
+            Image ub = Flat("UpgBadge", _upgBtn.transform, new Color(0.85f, 0.22f, 0.16f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 0.5f), new Vector2(-4f, -4f), new Vector2(20f, 20f));
+            _upgBadge = Txt(ub.transform, "", 12, Color.white, TextAnchor.MiddleCenter, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(20f, 20f));
+            _upgBadge.fontStyle = FontStyle.Bold;
+            ub.gameObject.SetActive(false);
             _unitBtnImg = _unitBtn.GetComponent<Image>();
             _buildBtnImg = _buildBtn.GetComponent<Image>();
             _upgBtnImg = _upgBtn.GetComponent<Image>();
@@ -548,32 +580,43 @@ namespace RTS.Gameplay
             UISkin.Hover(_unitBtn.gameObject, () => _hoveredActionIdx = 101, () => { if (_hoveredActionIdx == 101) _hoveredActionIdx = -1; });
             UISkin.Hover(_buildBtn.gameObject, () => _hoveredActionIdx = 102, () => { if (_hoveredActionIdx == 102) _hoveredActionIdx = -1; });
 
-            _pages[(int)CmdPage.Units] = BuildPage("BİRLİK ÜRET", "Ana Kamp ve Savaş Kampı'nda yetişir", new[] { 0, 1, 2 }, 300f);
+            _pages[(int)CmdPage.Units] = BuildPage("BİRLİK ÜRET", "Ana Kamp ve Savaş Kampı'nda yetişir", new[] { 0, 1, 2 }, 310f);
             _pages[(int)CmdPage.Build] = BuildPage("İNŞA ET", "Tıkla, sonra haritada yer seç", new[] { 3, 4, 5, 6, 7 }, 0f);
             _pages[(int)CmdPage.Upgrades] = BuildPage("GELİŞTİRMELER", "Savaş Kampı gerekir, kalıcı", new[] { 10, 11, 12 }, 0f);
 
             // Production queue block on the units page
             Transform up = _pages[(int)CmdPage.Units].transform;
-            Flat("Divider", up, new Color(0.79f, 0.64f, 0.38f, 0.4f), new Vector2(0f, 1f), new Vector2(0.5f, 1f), new Vector2(326f, -40f), new Vector2(1f, 120f));
             Txt(up, "ÜRETİM SIRASI", 13, UISkin.GoldDim, TextAnchor.MiddleLeft, new Vector2(0f, 1f), new Vector2(0f, 1f),
                 new Vector2(342f, -40f), new Vector2(260f, 20f), title: true);
             for (int i = 0; i < 2; i++)
             {
                 GameObject rowGo = UISkin.Node($"Prod{i}", up);
-                UISkin.Rect(rowGo, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(342f, -66f - i * 50f), new Vector2(260f, 44f));
+                UISkin.Rect(rowGo, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(342f, -62f - i * 54f), new Vector2(270f, 50f));
                 Text lbl = Txt(rowGo.transform, "", 13, UISkin.TextLight, TextAnchor.MiddleLeft, new Vector2(0f, 1f), new Vector2(0f, 1f),
-                    Vector2.zero, new Vector2(260f, 20f));
+                    Vector2.zero, new Vector2(270f, 18f));
                 lbl.horizontalOverflow = HorizontalWrapMode.Overflow;
+                // queue: [training now, big] [next] [next] [next]
+                Image[] icons = new Image[4];
+                for (int q = 0; q < 4; q++)
+                {
+                    float sz = q == 0 ? 30f : 24f;
+                    float x = q == 0 ? 15f : 46f + (q - 1) * 28f;
+                    Image slotBg = Flat("QSlot" + q, rowGo.transform, new Color(0.04f, 0.05f, 0.07f, 0.9f), new Vector2(0f, 1f), new Vector2(0.5f, 0.5f),
+                        new Vector2(x, -34f), new Vector2(sz + 2f, sz + 2f));
+                    icons[q] = UISkin.Icon("QIcon" + q, slotBg.transform, "unit_vanguard", Vector2.zero, new Vector2(sz - 2f, sz - 2f));
+                }
                 Image track = Flat("Track", rowGo.transform, new Color(0.04f, 0.05f, 0.07f, 0.95f), new Vector2(0f, 1f), new Vector2(0f, 1f),
-                    new Vector2(0f, -24f), new Vector2(240f, 9f));
+                    new Vector2(134f, -30f), new Vector2(130f, 9f));
                 Image fill = Flat("Fill", track.transform, new Color(0.55f, 0.88f, 0.48f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), Vector2.zero, Vector2.zero);
                 RectTransform frt = fill.rectTransform;
                 frt.anchorMin = new Vector2(0f, 0f);
                 frt.anchorMax = new Vector2(0f, 1f);
-                _prodRows[i] = new ProdRow { Root = rowGo, Label = lbl, Fill = frt };
+                _prodRows[i] = new ProdRow { Root = rowGo, Label = lbl, Fill = frt, Icons = icons };
             }
-            _prodEmpty = Txt(up, "Sırada birlik yok.\nBir birliğe tıkla veya kısayola bas.", 13, UISkin.TextMuted, TextAnchor.UpperLeft,
-                new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(342f, -66f), new Vector2(260f, 60f));
+            _prodEmpty = Txt(up, "Sırada birlik yok.\nBir birliğe tıkla (en fazla 4 sıraya girer).\nBüyük simge: şu an yetişen, küçükler: sıradakiler.", 12, UISkin.TextMuted, TextAnchor.UpperLeft,
+                new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(342f, -66f), new Vector2(270f, 70f));
+
+            BuildCounterPanel();
 
             // Tooltip (above the command dock)
             _tooltipPanel = Panel("CommandTooltip", _cmdRoot.transform, "panel_dark", bl, Vector2.zero, new Vector2(14f, 204f), new Vector2(640f, 154f)).gameObject;
@@ -587,6 +630,78 @@ namespace RTS.Gameplay
             _tooltipReqText = Txt(_tooltipPanel.transform, "", 13, new Color(0.55f, 0.95f, 0.65f), TextAnchor.MiddleLeft, new Vector2(0f, 0f), new Vector2(0f, 0f),
                 new Vector2(18f, 10f), new Vector2(604f, 22f));
             _tooltipPanel.SetActive(false);
+        }
+
+        private static void DockCaption(Button b, string caption)
+        {
+            Image strip = Flat("CaptionStrip", b.transform, new Color(0.03f, 0.04f, 0.05f, 0.78f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f),
+                new Vector2(0f, 3f), new Vector2(50f, 13f));
+            Text t = Txt(strip.transform, caption, 10, UISkin.Gold, TextAnchor.MiddleCenter, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                Vector2.zero, new Vector2(60f, 13f));
+            t.fontStyle = FontStyle.Bold;
+            t.horizontalOverflow = HorizontalWrapMode.Overflow;
+        }
+
+        // "Who beats whom" + what to build against the enemy army you have seen
+        private void BuildCounterPanel()
+        {
+            Image p = Panel("CounterPanel", _cmdRoot.transform, "panel_dark", Vector2.zero, Vector2.zero, new Vector2(894f, 14f), new Vector2(250f, 176f), raycast: true);
+            _counterPanel = p.gameObject;
+            Transform t = p.transform;
+            Txt(t, "KİM KİMİ YENER?", 14, UISkin.Gold, TextAnchor.MiddleLeft, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(14f, -10f), new Vector2(224f, 20f), title: true);
+            string[] icons = { "unit_vanguard", "unit_raider", "unit_ranger" };
+            string[] lines =
+            {
+                "<b>Kalkanlı</b> Akıncı'yı yener",
+                "<b>Akıncı</b> Okçu ve binaları yener",
+                "<b>Okçu</b> Kalkanlı'yı yener"
+            };
+            for (int i = 0; i < 3; i++)
+            {
+                UISkin.Icon("CIcon" + i, t, icons[i], new Vector2(26f, -46f - i * 28f), new Vector2(24f, 24f), new Vector2(0f, 1f));
+                Text l = Txt(t, lines[i], 13, UISkin.TextLight, TextAnchor.MiddleLeft, new Vector2(0f, 1f), new Vector2(0f, 1f),
+                    new Vector2(44f, -36f - i * 28f), new Vector2(206f, 22f));
+                l.horizontalOverflow = HorizontalWrapMode.Overflow;
+            }
+            _counterAdvice = Txt(t, "", 13, new Color(1f, 0.92f, 0.68f), TextAnchor.MiddleLeft, new Vector2(0f, 0f), new Vector2(0f, 0f),
+                new Vector2(14f, 8f), new Vector2(230f, 42f));
+            _counterPanel.SetActive(false);
+        }
+
+        private static int CounterOf(int role) => role == (int)UnitType.Ranger ? (int)UnitType.Raider
+                                                 : role == (int)UnitType.Raider ? (int)UnitType.Vanguard
+                                                 : (int)UnitType.Ranger;
+
+        private void RefreshCounterAdvice(int myTeam)
+        {
+            _counterRefresh -= Time.unscaledDeltaTime;
+            if (_counterRefresh > 0f) return;
+            _counterRefresh = 0.5f;
+
+            int[] seen = new int[3];
+            int total = 0;
+            for (int u = 0; u < NetworkUnit.AllUnits.Count; u++)
+            {
+                NetworkUnit unit = NetworkUnit.AllUnits[u];
+                if (unit == null || !unit.IsSpawned || unit.IsScout.Value) continue;
+                if (!TeamRelations.AreEnemies(myTeam, unit.OwnerTeamId.Value)) continue;
+                if (FogOfWar.IsHidden(unit)) continue; // only what you can actually see
+                int r = (int)unit.Role;
+                if (r < 0 || r > 2) continue;
+                seen[r]++;
+                total++;
+            }
+            if (total == 0)
+            {
+                _recommendedRole = -1;
+                _counterAdvice.text = "<color=#A8A296>Düşman ordusunu görünce ne üretmen gerektiğini burada söyleyeceğim.</color>";
+                return;
+            }
+            int top = 0;
+            for (int r = 1; r < 3; r++) if (seen[r] > seen[top]) top = r;
+            _recommendedRole = CounterOf(top);
+            _counterAdvice.text = $"Düşmanda çok <b>{BattleFeedUI.UnitName(top, false)}</b> var ({seen[top]}/{total})\n" +
+                                  $"<color=#9BE38A>Önerilen: <b>{BattleFeedUI.UnitName(_recommendedRole, false)}</b></color>";
         }
 
         private GameObject BuildPage(string title, string sub, int[] actions, float extraWidth)
@@ -645,6 +760,7 @@ namespace RTS.Gameplay
             _page = p;
             for (int i = 1; i < _pages.Length; i++)
                 if (_pages[i] != null && _pages[i].activeSelf != (i == (int)p)) _pages[i].SetActive(i == (int)p);
+            if (_counterPanel != null && _counterPanel.activeSelf != (p == CmdPage.Units)) _counterPanel.SetActive(p == CmdPage.Units);
             Sprite on = UISkin.Get("btn_round_active"), off = UISkin.Get("btn_round");
             if (on != null && off != null)
             {
@@ -712,17 +828,27 @@ namespace RTS.Gameplay
             _tutArrow = UISkin.Icon("TutArrow", _cmdRoot.transform, "tut_arrow", Vector2.zero, new Vector2(36f, 44f), Vector2.zero).rectTransform;
             _tutArrow.gameObject.SetActive(false);
 
-            Image card = Panel("TutorialCard", _cmdRoot.transform, "frame_wood", Vector2.zero, Vector2.zero, new Vector2(14f, 204f), new Vector2(470f, 148f), raycast: true);
+            Image card = Panel("TutorialCard", _cmdRoot.transform, "frame_wood", Vector2.zero, Vector2.zero, new Vector2(14f, 204f), new Vector2(540f, 150f), raycast: true);
             _tutRoot = card.gameObject;
             UISkin.Icon("Scroll", card.transform, "ico_scroll", new Vector2(32f, -38f), new Vector2(34f, 34f), new Vector2(0f, 1f));
             Txt(card.transform, "REHBER", 13, UISkin.GoldDim, TextAnchor.MiddleLeft, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(58f, -14f),
                 new Vector2(200f, 18f), title: true);
-            _tutText = Txt(card.transform, "", 14, UISkin.TextLight, TextAnchor.UpperLeft, new Vector2(0f, 1f), new Vector2(0f, 1f),
-                new Vector2(58f, -36f), new Vector2(394f, 102f));
+            _tutText = Txt(card.transform, "", 17, UISkin.TextLight, TextAnchor.UpperLeft, new Vector2(0f, 1f), new Vector2(0f, 1f),
+                new Vector2(58f, -34f), new Vector2(460f, 108f));
             _tutText.lineSpacing = 1.08f;
             Button skip = UISkin.Button(card.transform, "Kapat", new Vector2(-12f, -12f), new Vector2(68f, 24f), () => SetTutorialStep(99), fontSize: 12,
                 anchor: new Vector2(1f, 1f));
             ((RectTransform)skip.transform).pivot = new Vector2(1f, 1f);
+            _tutActionBtn = UISkin.Button(card.transform, "KERVANI YERLEŞTİR", new Vector2(-12f, 12f), new Vector2(200f, 36f), () =>
+            {
+                RTSMatchManager m = RTSMatchManager.Instance;
+                if (m == null) return;
+                NetworkBuilding th = RTSPlayerController.FindTeamTownHall(m.GetLocalPlayerTeamId());
+                if (th != null && RTSCameraController.Instance != null) RTSCameraController.Instance.FocusWorldPoint(th.transform.position);
+                TriggerHumanDeckAction(8);
+            }, primary: true, fontSize: 15, anchor: new Vector2(1f, 0f));
+            ((RectTransform)_tutActionBtn.transform).pivot = new Vector2(1f, 0f);
+            _tutActionBtn.gameObject.SetActive(false);
             _tutRoot.SetActive(false);
         }
 
@@ -732,7 +858,6 @@ namespace RTS.Gameplay
             Image v = Panel("VictoryBanner", _inGameRoot.transform, "frame_wood", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0f, 60f),
                 new Vector2(860f, 230f), raycast: true);
             _victoryBanner = v.gameObject;
-            Flat("Rule", v.transform, new Color(UISkin.Gold.r, UISkin.Gold.g, UISkin.Gold.b, 0.45f), new Vector2(0.5f, 1f), new Vector2(0.5f, 0.5f), new Vector2(0f, -24f), new Vector2(460f, 1f));
             _victoryText = Txt(v.transform, "", 30, UISkin.Gold, TextAnchor.MiddleCenter, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
                 new Vector2(0f, 18f), new Vector2(800f, 120f));
             _victoryText.font = UISkin.TitleFont;
@@ -757,7 +882,6 @@ namespace RTS.Gameplay
             Transform t = p.transform;
             _pauseTitle = Txt(t, "OYUN DURAKLATILDI", 28, UISkin.Gold, TextAnchor.MiddleCenter, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f),
                 new Vector2(0f, -30f), new Vector2(440f, 40f), title: true);
-            Flat("Rule", t, new Color(UISkin.Gold.r, UISkin.Gold.g, UISkin.Gold.b, 0.4f), new Vector2(0.5f, 1f), new Vector2(0.5f, 0.5f), new Vector2(0f, -78f), new Vector2(360f, 1f));
 
             float y = -122f;
             const float step = 62f;
@@ -799,18 +923,18 @@ namespace RTS.Gameplay
             Txt(help.transform, "NASIL OYNANIR?", 24, ink, TextAnchor.MiddleCenter, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -26f),
                 new Vector2(500f, 34f), title: true, outline: false);
             Text body = Txt(help.transform,
-                "<b>AMAÇ:</b> Rakip takımın bütün <b>Ana Kamp</b>larını yık — son ayakta kalan takım kazanır.\n\n" +
-                "<b>1. Bölge al</b> — Askerlerin bir kaynak noktasında durunca bölge senin rengine döner.\n" +
-                "<b>2. Kaynak Kampı kur</b> — [E] ile ele geçirdiğin noktaya kur: işçisiz, sürekli gelir.\n" +
-                "<b>3. Ordu kur</b> — Sol alttaki <b>BİRLİK</b> düğmesi (U): Kalkanlı [Z], Okçu [X], Akıncı [C].\n" +
-                "<b>4. Krizlere hazırlan</b> — Kuraklık, Kış ve Sel haritayı değiştirir; gerekirse [R] ile kampını taşı.\n\n" +
+                "<b>AMAÇ:</b> Rakip takımın bütün <b>Ana Kamp</b>larını yık, son ayakta kalan takım kazanır.\n\n" +
+                "<b>1. Bölge al:</b> Askerlerin bir kaynak noktasında durunca bölge senin rengine döner.\n" +
+                "<b>2. Kaynak Kampı kur:</b> [E] ile ele geçirdiğin noktaya kur: işçisiz, sürekli gelir.\n" +
+                "<b>3. Ordu kur:</b> Sol alttaki <b>BİRLİK</b> düğmesi (U): Kalkanlı [Z], Okçu [X], Akıncı [C].\n" +
+                "<b>4. Krizlere hazırlan:</b> Kuraklık, Kış ve Sel haritayı değiştirir; gerekirse [R] ile kampını taşı.\n\n" +
                 "<b>Güç döngüsü:</b>  Kalkanlı › Akıncı › Okçu › Kalkanlı\n\n" +
                 "<b>Kontroller</b>\n" +
-                "Sol tık / kutu çiz: seç  ·  Sağ tık: yürü / saldır\n" +
-                "Çift tık: ekrandaki aynı türü seç  ·  F: tüm ordu\n" +
+                "Sol tık / kutu çiz: seç, Sağ tık: yürü / saldır\n" +
+                "Çift tık: ekrandaki aynı türü seç, F: tüm ordu\n" +
                 "Shift+1..9: grup ata, 1..9: grubu seç (çift bas: kamera)\n" +
-                "WASD / kenar: kamera  ·  Boşluk: Ana Kamp  ·  B: çatışmaya git\n" +
-                "U: Birlik menüsü  ·  H: İnşa menüsü  ·  ESC: bu menü",
+                "WASD / kenar: kamera, Boşluk: Ana Kamp, B: çatışmaya git\n" +
+                "U: Birlik menüsü, H: İnşa menüsü, ESC: bu menü",
                 15, ink, TextAnchor.UpperLeft, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -76f), new Vector2(490f, 540f), outline: false);
             body.lineSpacing = 1.1f;
             _helpPage.SetActive(false);
@@ -897,7 +1021,7 @@ namespace RTS.Gameplay
             UISkin.SetButtonLabel(_pauseMenuBtn, _confirmAction == 1 ? "EMİN MİSİN? TEKRAR TIKLA" : "ANA MENÜYE DÖN");
             UISkin.SetButtonLabel(_pauseQuitBtn, _confirmAction == 2 ? "EMİN MİSİN? TEKRAR TIKLA" : "OYUNDAN ÇIK");
             string net = _pausedTime ? "Oyun durdu. ESC ile devam et."
-                       : "Çok oyunculu maç duraklatılamaz — oyun arkada sürüyor.";
+                       : "Çok oyunculu maç duraklatılamaz, oyun arkada sürüyor.";
             if (_confirmAction == 1 && host && online) net = "<color=#FFB08A>Kurucu sensin: ana menüye dönersen maç herkes için kapanır.</color>";
             _pauseHint.text = net;
             bool vec = TacticalVisualDirector.Instance != null && TacticalVisualDirector.Instance.ShowTacticalVectors;
@@ -908,7 +1032,7 @@ namespace RTS.Gameplay
         {
             Image m = Panel("MonteCarloModal", parent, "frame_wood", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(760f, 580f), raycast: true);
             _mcModal = m.gameObject;
-            Txt(m.transform, "DENGE RAPORU · MONTE CARLO", 20, UISkin.Gold, TextAnchor.MiddleCenter, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f),
+            Txt(m.transform, "DENGE RAPORU, MONTE CARLO", 20, UISkin.Gold, TextAnchor.MiddleCenter, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f),
                 new Vector2(0f, -26f), new Vector2(700f, 30f), title: true);
             _mcReportText = Txt(m.transform, "", 14, UISkin.TextLight, TextAnchor.UpperLeft, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f),
                 new Vector2(0f, -70f), new Vector2(680f, 420f));
@@ -939,7 +1063,8 @@ namespace RTS.Gameplay
             {
                 _wasMatchReady = matchReady;
                 SetPage(CmdPage.None);
-                _tutStep = -1;
+                _tutStep = TutorialDone ? 99 : -1;
+                _lastUnlockStage = -1;
                 _tutMinUnits = int.MaxValue;
                 _tutInitialOutposts = -1;
                 _tutInitialOwnedNodes = -1;
@@ -966,6 +1091,7 @@ namespace RTS.Gameplay
             RefreshEventRibbon();
             RefreshPlayerList(mgr, myTeam);
             RefreshCommandCluster(mgr, myTeam, isPlayer);
+            ApplyUnlocks();
             RefreshSelectionBar(isPlayer);
             RefreshTutorial(mgr, myTeam, isPlayer);
             RefreshVictory(mgr);
@@ -993,8 +1119,8 @@ namespace RTS.Gameplay
             }
 
             if (IsPauseMenuOpen || !_cmdRoot.activeSelf) return;
-            if (kb.uKey.wasPressedThisFrame) TogglePage(CmdPage.Units);
-            if (kb.hKey.wasPressedThisFrame) TogglePage(CmdPage.Build);
+            if (kb.uKey.wasPressedThisFrame && !IsPageLocked(true)) TogglePage(CmdPage.Units);
+            if (kb.hKey.wasPressedThisFrame && !IsPageLocked(false)) TogglePage(CmdPage.Build);
         }
 
         private void UpdateToastFade()
@@ -1099,7 +1225,7 @@ namespace RTS.Gameplay
                 _phaseFillImg.color = Color.Lerp(new Color(0.9f, 0.3f, 0.2f), new Color(1f, 0.7f, 0.4f), pulse);
                 bool isFinalFlood = next == ClimatePhase.Flood && c.PermanentWaterTier >= 2;
                 _topNextText.text = isFinalFlood
-                    ? $"<color=#FF7A5C><b>! {c.PhaseTimeRemaining:F0} sn: BÜYÜK SON SEL → TAÇ KALESİ'NE GÖÇ ET!</b></color>"
+                    ? $"<color=#FF7A5C><b>! {c.PhaseTimeRemaining:F0} sn: BÜYÜK SON SEL, TAÇ KALESİ'NE GÖÇ ET!</b></color>"
                     : $"<color=#FF8A6A><b>! {c.PhaseTimeRemaining:F0} sn sonra kriz: {FormatPhaseTitle(next)}</b></color>";
             }
             else
@@ -1126,12 +1252,12 @@ namespace RTS.Gameplay
                     state = claimer == -2
                         ? $"<color=#FF7A5C><b>ÇATIŞMA!</b> ({c.SubEventTimer:F0} sn)</color>"
                         : claimer >= 0
-                            ? $"<color=#9BE38A>T{claimer + 1} topluyor %{subPct:F0} · {c.SubEventTimer:F0} sn</color>"
+                            ? $"<color=#9BE38A>T{claimer + 1} topluyor %{subPct:F0}, {c.SubEventTimer:F0} sn</color>"
                             : $"<color=#FFE27A>Askerini yaklaştır! ({c.SubEventTimer:F0} sn)</color>";
                 }
                 else
                 {
-                    state = $"<color=#C9BFA8>AKTİF · {c.SubEventTimer:F0} sn</color>";
+                    state = $"<color=#C9BFA8>AKTİF, {c.SubEventTimer:F0} sn</color>";
                 }
                 _subEventText.text = $"<b>{FormatSubEventName(sub)}</b>\n{state}";
             }
@@ -1162,7 +1288,9 @@ namespace RTS.Gameplay
                 : $"<color=#{ColorUtility.ToHtmlStringRGB(tc)}><b>{TeamDisplayName(mgr, team)}</b></color>";
 
             _resChips[0].Amount.text = ps.IsStarving ? $"<color=#FF5A3C>{ps.Food:F0}</color>" : $"{ps.Food:F0}";
-            _resChips[0].Rate.text = Rate(e.NetF);
+            _resChips[0].Rate.text = e.NetF < -0.01f && ps.Food > 1f
+                ? $"{Rate(e.NetF)} <color=#FF7A5C>{Mathf.CeilToInt(ps.Food / -e.NetF / 60f)} dk</color>"
+                : Rate(e.NetF);
             _resChips[1].Amount.text = $"{ps.Timber:F0}";
             _resChips[1].Rate.text = Rate(e.NetT);
             _resChips[2].Amount.text = $"{ps.GoldCoal:F0}";
@@ -1225,7 +1353,7 @@ namespace RTS.Gameplay
                 NetPlayerEconomyState p = mgr.PlayersNet[i];
                 string side = alliances ? $" <color=#A8A296>[{TeamRelations.Side(i) + 1}]</color>" : "";
                 string me = i == myTeam ? " <color=#9BE38A>(sen)</color>" : "";
-                string crown = !p.IsEliminated && i == leader && !scoutPhase ? " <color=#FFD36A>· LİDER</color>" : "";
+                string crown = !p.IsEliminated && i == leader && !scoutPhase ? " <color=#FFD36A>LİDER</color>" : "";
                 Color nc = Color.Lerp(RTSTeamColors.GetColor(i), Color.white, 0.35f);
                 r.Name.text = $"<color=#{ColorUtility.ToHtmlStringRGB(nc)}>{TeamDisplayName(mgr, i)}</color>{me}{side}{crown}";
 
@@ -1248,7 +1376,7 @@ namespace RTS.Gameplay
                 }
                 string starving = p.IsStarving ? " <color=#FF5A3C>AÇ</color>" : "";
                 r.Stats.text = $"<color=#A8A296>Ordu</color> <color=#E8D8B0>{army}</color>   <color=#A8A296>Bölge</color> <color=#9FD3FF>{zones}</color>{starving}";
-                r.Intent.text = spectator ? (p.IsAI ? "► " + IntentTr((AIActionIntent)p.IntentCode) : "Oyuncu") : "";
+                r.Intent.text = spectator ? (p.IsAI ? "" + IntentTr((AIActionIntent)p.IntentCode) : "Oyuncu") : "";
             }
             _scoreRect.sizeDelta = new Vector2(360f, 36f + shown * rowH);
         }
@@ -1280,38 +1408,183 @@ namespace RTS.Gameplay
                     s.Cost.text = sub;
                     bool locked = Near(state, 0.20f, 0.14f, 0.15f);                                      // can't afford / missing requirement
                     bool active = Near(state, 0.24f, 0.54f, 0.36f) || Near(state, 0.14f, 0.38f, 0.24f); // placing now / upgrade owned
-                    s.Frame.color = active ? new Color(0.62f, 1f, 0.66f) : locked ? new Color(0.62f, 0.5f, 0.5f) : Color.white;
+                    bool recommended = s.Action <= 2 && s.Action == _recommendedRole;
+                    float glow = 0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * 5f);
+                    s.Frame.color = active ? new Color(0.62f, 1f, 0.66f)
+                                  : recommended && !locked ? Color.Lerp(Color.white, new Color(0.55f, 1f, 0.55f), glow)
+                                  : locked ? new Color(0.62f, 0.5f, 0.5f) : Color.white;
                     s.Icon.color = locked ? new Color(0.62f, 0.58f, 0.56f, 0.85f) : Color.white;
                     s.Badge.text = "";
                 }
-                if (_page == CmdPage.Units) RefreshProduction(mgr, myTeam);
+                if (_page == CmdPage.Units)
+                {
+                    RefreshCounterAdvice(myTeam);
+                    RefreshProduction(mgr, myTeam);
+                }
             }
+
+            RefreshUpgradeHint(mgr, myTeam, ps);
+            WatchQueueAdds(myTeam);
 
             RefreshHoverTooltip(mgr, myTeam, ps);
         }
+
+        private static readonly string[] UnitIcons = { "unit_vanguard", "unit_ranger", "unit_raider" };
 
         private void RefreshProduction(RTSMatchManager mgr, int myTeam)
         {
             int row = 0;
             int[] queuedByRole = new int[3];
-            for (int b = 0; b < NetworkBuilding.AllBuildings.Count && row < 2; b++)
+            for (int b = 0; b < NetworkBuilding.AllBuildings.Count; b++)
             {
                 NetworkBuilding bld = NetworkBuilding.AllBuildings[b];
                 if (bld == null || !bld.IsSpawned || bld.OwnerTeamId.Value != myTeam || bld.CraftQueueCount.Value <= 0) continue;
+                int count = bld.CraftQueueCount.Value;
+                // count every queued unit under its own type (not all under the one training now)
+                for (int q = 0; q < count; q++)
+                {
+                    int qr = bld.QueuedRoleAt(q);
+                    if (q == 0 && qr < 0) qr = bld.CraftingRole.Value;
+                    if (qr >= 0 && qr < 3) queuedByRole[qr]++;
+                }
+                if (row >= 2) continue;
                 ProdRow pr = _prodRows[row++];
                 if (!pr.Root.activeSelf) pr.Root.SetActive(true);
                 string where = bld.BType == BuildingType.WarCamp ? "Savaş Kampı" : "Ana Kamp";
                 string what = bld.CraftingRole.Value >= 0 ? BattleFeedUI.UnitName(bld.CraftingRole.Value, false) : "...";
-                int more = bld.CraftQueueCount.Value - 1;
-                pr.Label.text = $"<b>{what}</b> <color=#A8A296>· {where}</color>{(more > 0 ? $"  <color=#FFD36A>+{more} sırada</color>" : "")}";
-                pr.Fill.sizeDelta = new Vector2(240f * Mathf.Clamp01(bld.CraftProgress.Value), 0f);
-                int role = bld.CraftingRole.Value;
-                if (role >= 0 && role < 3) queuedByRole[role] += bld.CraftQueueCount.Value;
+                pr.Label.text = $"<b>{where}</b> <color=#A8A296>yetişiyor:</color> {what}  <color=#FFD36A>{count}/4</color>";
+                pr.Fill.sizeDelta = new Vector2(130f * Mathf.Clamp01(bld.CraftProgress.Value), 0f);
+                for (int q = 0; q < pr.Icons.Length; q++)
+                {
+                    int qr = q < count ? bld.QueuedRoleAt(q) : -1;
+                    if (q == 0 && q < count && qr < 0) qr = bld.CraftingRole.Value;
+                    Image ic = pr.Icons[q];
+                    if (qr >= 0 && qr < 3)
+                    {
+                        Sprite sp = UISkin.Get(UnitIcons[qr]);
+                        if (ic.sprite != sp) ic.sprite = sp;
+                        ic.color = q == 0 ? Color.white : new Color(1f, 1f, 1f, 0.75f);
+                    }
+                    else ic.color = new Color(1f, 1f, 1f, 0f);
+                }
             }
             for (int i = row; i < 2; i++) if (_prodRows[i].Root.activeSelf) _prodRows[i].Root.SetActive(false);
             if (_prodEmpty.gameObject.activeSelf != (row == 0)) _prodEmpty.gameObject.SetActive(row == 0);
             for (int r = 0; r < 3; r++)
                 if (_slotByAction.TryGetValue(r, out CmdSlot s) && queuedByRole[r] > 0) s.Badge.text = $"×{queuedByRole[r]}";
+        }
+
+        /// <summary>Toast whenever one of my buildings gets a new unit in its queue, so the click visibly "did something".</summary>
+        private void WatchQueueAdds(int myTeam)
+        {
+            for (int b = 0; b < NetworkBuilding.AllBuildings.Count; b++)
+            {
+                NetworkBuilding bld = NetworkBuilding.AllBuildings[b];
+                if (bld == null || !bld.IsSpawned || bld.OwnerTeamId.Value != myTeam) continue;
+                if (bld.BType != BuildingType.TownHall && bld.BType != BuildingType.WarCamp) continue;
+                int count = bld.CraftQueueCount.Value;
+                if (_lastQueueCount.TryGetValue(bld, out int last) && count > last)
+                {
+                    int role = bld.QueuedRoleAt(count - 1);
+                    if (role < 0) role = bld.CraftingRole.Value;
+                    string where = bld.BType == BuildingType.WarCamp ? "Savaş Kampı" : "Ana Kamp";
+                    string uname = role >= 0 ? BattleFeedUI.UnitName(role, false) : "Birlik";
+                    ShowPlayerToast($"{uname} sıraya girdi, {where} ({count}/4)", false);
+                }
+                _lastQueueCount[bld] = count;
+            }
+        }
+
+        /// <summary>Upgrades were easy to miss: red count badge + gold pulse on GELİŞTİR when one can be bought.</summary>
+        private bool ProgressiveHud()
+        {
+            RTSMatchManager mgr = RTSMatchManager.Instance;
+            if (mgr == null || MatchLaunchConfig.Mode == LaunchMode.WatchAI) return false;
+            int me = mgr.GetLocalPlayerTeamId();
+            return me >= 0 && _tutStep < 99;
+        }
+
+        private bool Unlocked(int stage) => !ProgressiveHud() || Mathf.Max(0, _tutStep) >= stage;
+
+        /// <summary>Used by the keyboard shortcuts too, so a hidden button can't be used through its key.</summary>
+        public static bool IsActionLocked(int action)
+        {
+            NorthgardHUD h = Instance;
+            if (h == null) return false;
+            if (action == 8)
+            {
+                RTSMatchManager m = RTSMatchManager.Instance;
+                NetworkBuilding th = m != null ? RTSPlayerController.FindTeamTownHall(m.GetLocalPlayerTeamId()) : null;
+                if (th != null && th.AwaitingFirstDeploy.Value) return false; // settling the first camp is always allowed
+            }
+            int need = action <= 2 ? StageUnits
+                     : action <= 4 ? StageBuildBasic
+                     : action <= 7 ? StageBuildAdvanced
+                     : action <= 9 ? StageMigrate
+                     : StageUpgrades;
+            return !h.Unlocked(need);
+        }
+
+        public static bool IsPageLocked(bool units)
+        {
+            NorthgardHUD h = Instance;
+            return h != null && !h.Unlocked(units ? StageUnits : StageBuildBasic);
+        }
+
+        private void ApplyUnlocks()
+        {
+            bool res = Unlocked(StageResources), build = Unlocked(StageBuildBasic), units = Unlocked(StageUnits);
+            bool adv = Unlocked(StageBuildAdvanced), upg = Unlocked(StageUpgrades), mig = Unlocked(StageMigrate);
+            for (int i = 0; i < _resChipRoots.Count; i++)
+                if (_resChipRoots[i].activeSelf != res) _resChipRoots[i].SetActive(res);
+            SetShown(_buildBtn.gameObject, build);
+            SetShown(_unitBtn.gameObject, units);
+            SetShown(_upgBtn.gameObject, upg);
+            SetShown(_migrateBtn.gameObject, mig);
+            SetShown(_salvageBtn.gameObject, mig);
+            for (int a = 5; a <= 7; a++)
+                if (_slotByAction.TryGetValue(a, out CmdSlot sl)) { SetShown(sl.Root, adv); SetShown(sl.Cost.gameObject, adv); }
+            if ((_page == CmdPage.Units && !units) || (_page == CmdPage.Build && !build) || (_page == CmdPage.Upgrades && !upg))
+                SetPage(CmdPage.None);
+
+            // announce each newly unlocked piece once
+            int stage = ProgressiveHud() ? Mathf.Max(0, _tutStep) : 99;
+            if (_lastUnlockStage >= 0 && stage > _lastUnlockStage && stage < 99)
+            {
+                string what = stage == StageResources ? "Kaynak çubuğu açıldı"
+                            : stage == StageBuildBasic ? "Yeni: İNŞA (H)"
+                            : stage == StageUnits ? "Yeni: BİRLİK (U)"
+                            : stage == StageBuildAdvanced ? "İNŞA'ya Savaş Kampı, Ocak ve Kule eklendi"
+                            : stage == StageUpgrades ? "Yeni: GELİŞTİR"
+                            : stage == StageMigrate ? "Yeni: GÖÇ (R) ve SÖK (V)"
+                            : null;
+                if (what != null) ShowPlayerToast(what, false);
+            }
+            _lastUnlockStage = stage;
+        }
+
+        private static void SetShown(GameObject go, bool on)
+        {
+            if (go != null && go.activeSelf != on) go.SetActive(on);
+        }
+
+        private void RefreshUpgradeHint(RTSMatchManager mgr, int myTeam, NetPlayerEconomyState ps)
+        {
+            if (_upgBadge == null) return;
+            int ready = 0;
+            LineUpgradeFlags[] flags = { LineUpgradeFlags.ShieldwallBrace, LineUpgradeFlags.HighGroundVolley, LineUpgradeFlags.TorchRaid };
+            for (int i = 0; i < flags.Length; i++)
+            {
+                if (((LineUpgradeFlags)ps.UpgradesMask & flags[i]) != 0) continue;
+                if (mgr.CanUnlockUpgradeDetailed(myTeam, flags[i], out _, out _)) ready++;
+            }
+            GameObject badge = _upgBadge.transform.parent.gameObject;
+            if (badge.activeSelf != (ready > 0)) badge.SetActive(ready > 0);
+            _upgBadge.text = ready.ToString();
+            if (_page != CmdPage.Upgrades)
+                _upgBtnImg.color = ready > 0 ? Color.Lerp(Color.white, new Color(1f, 0.85f, 0.45f), 0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * 4f)) : Color.white;
+            else
+                _upgBtnImg.color = Color.white;
         }
 
         private void RefreshHoverTooltip(RTSMatchManager mgr, int teamId, NetPlayerEconomyState ps)
@@ -1323,7 +1596,7 @@ namespace RTS.Gameplay
 
             if (idx == 100 || idx == 101 || idx == 102)
             {
-                _tooltipTitleText.text = idx == 101 ? "BİRLİK ÜRET  —  Kısayol: [U]" : idx == 102 ? "İNŞA ET  —  Kısayol: [H]" : "GELİŞTİRMELER";
+                _tooltipTitleText.text = idx == 101 ? "BİRLİK ÜRET   [U]" : idx == 102 ? "İNŞA ET   [H]" : "GELİŞTİRMELER";
                 _tooltipCostText.text = idx == 101 ? "Kalkanlı [Z], Okçu [X], Akıncı [C]"
                                       : idx == 102 ? "Çadır [Q], Kaynak Kampı [E], Savaş Kampı [T], Ocak [G], Gözcü Kulesi [Y]"
                                       : "Kalkan Duvarı+, Tepe Oku+, Meşale+";
@@ -1350,83 +1623,83 @@ namespace RTS.Gameplay
                 case 0:
                 {
                     isOk = mgr.CanQueueUnitDetailed(teamId, UnitType.Vanguard, out ResourceBundle c, out string fail);
-                    title = "KALKANLI (Ön Hat Piyadesi)  —  Kısayol: [Z]";
-                    costLine = $"Maliyet: 55 Erzak, 25 Odun, 15 Altın   •   Nüfus: 1.0   •   Can: 165 HP   •   Süre: {cfg.VanguardTrainTime:F1} sn";
+                    title = "KALKANLI (Ön Hat Piyadesi)   [Z]";
+                    costLine = $"Maliyet: 55 Erzak, 25 Odun, 15 Altın, Nüfus: 1.0, Can: 165 HP, Süre: {cfg.VanguardTrainTime:F1} sn";
                     desc = "Ağır kalkanlı ön hat savaşçısı. Kaynak bölgelerini 1.6x EN HIZLI ele geçirir, yan yana durduğunda Kalkan Duvarı açar (-%24 ön hasar) ve Akıncıları ezer (2.15x).";
-                    reqLine = isOk ? "<color=#7EE88A>✓ Üretime Hazır — Tıkla veya [Z]'ye bas</color>" : $"<color=#FF6858>! {fail}</color>";
+                    reqLine = isOk ? "<color=#7EE88A>Üretime Hazır, Tıkla veya [Z]'ye bas</color>" : $"<color=#FF6858>! {fail}</color>";
                     break;
                 }
                 case 1:
                 {
                     isOk = mgr.CanQueueUnitDetailed(teamId, UnitType.Ranger, out ResourceBundle c, out string fail);
-                    title = "OKÇU (Menzilli Nişancı)  —  Kısayol: [X]";
-                    costLine = $"Maliyet: 40 Erzak, 30 Odun, 20 Altın   •   Nüfus: 1.0   •   Can: 86 HP   •   Menzil: 17.5m (+4.5m Tepe)";
+                    title = "OKÇU (Menzilli Nişancı)   [X]";
+                    costLine = $"Maliyet: 40 Erzak, 30 Odun, 20 Altın, Nüfus: 1.0, Can: 86 HP, Menzil: 17.5m (+4.5m Tepe)";
                     desc = "Arka hat okçusu. Yüksek platolardan vadi ve kuru nehir geçişlerine +%32 pusu hasarı ve +4.5m menzil kazanır. Kalkanlıları eritir (1.65x); korumasızsa Akıncılara yem olur.";
-                    reqLine = isOk ? "<color=#7EE88A>✓ Üretime Hazır — Tıkla veya [X]'e bas</color>" : $"<color=#FF6858>! {fail}</color>";
+                    reqLine = isOk ? "<color=#7EE88A>Üretime Hazır, Tıkla veya [X]'e bas</color>" : $"<color=#FF6858>! {fail}</color>";
                     break;
                 }
                 case 2:
                 {
                     isOk = mgr.CanQueueUnitDetailed(teamId, UnitType.Raider, out ResourceBundle c, out string fail);
-                    title = "AKINCI (Hızlı Süvari & Kuşatmacı)  —  Kısayol: [C]";
-                    costLine = $"Maliyet: 35 Erzak, 15 Odun, 42 Altın   •   Nüfus: 1.25   •   Can: 104 HP   •   Hız: Çok Yüksek";
+                    title = "AKINCI (Hızlı Süvari & Kuşatmacı)   [C]";
+                    costLine = $"Maliyet: 35 Erzak, 15 Odun, 42 Altın, Nüfus: 1.25, Can: 104 HP, Hız: Çok Yüksek";
                     desc = "Kanatlardan sızan hızlı atlı. Korumasız Okçuları biçer (2.25x) ve Binalara 2.15x (göç halindeki Kervanlara ekstra 1.55x!) yıkıcı hasar verir.";
-                    reqLine = isOk ? "<color=#7EE88A>✓ Üretime Hazır — Tıkla veya [C]'ye bas</color>" : $"<color=#FF6858>! {fail}</color>";
+                    reqLine = isOk ? "<color=#7EE88A>Üretime Hazır, Tıkla veya [C]'ye bas</color>" : $"<color=#FF6858>! {fail}</color>";
                     break;
                 }
                 case 3:
                 {
                     isOk = mgr.CanConstructBuildingDetailed(teamId, BuildingType.NomadYurt, out _, out string fail);
-                    title = "ÇADIR / EV (Göçebe Konut)  —  Kısayol: [Q]";
-                    costLine = "Maliyet: 35 Odun   •   Dayanıklılık: 380 HP   •   Göçebe (Ana Kampla Birlikte Taşınır)";
+                    title = "ÇADIR / EV (Göçebe Konut)   [Q]";
+                    costLine = "Maliyet: 35 Odun, Dayanıklılık: 380 HP, Göçebe (Ana Kampla Birlikte Taşınır)";
                     desc = "Maksimum Nüfus Sınırını +5 artırır (en fazla 36) ve ordunun Erzak bakım tüketimini %2.5 azaltır. Ana Kamp göç ettiğinde kervan olup peşinden gelir!";
-                    reqLine = isOk ? "<color=#7EE88A>✓ Kurmaya Hazır — Tıkla ve haritada kuru bir zemin seç</color>" : $"<color=#FF6858>! {fail}</color>";
+                    reqLine = isOk ? "<color=#7EE88A>Kurmaya Hazır, Tıkla ve haritada kuru bir zemin seç</color>" : $"<color=#FF6858>! {fail}</color>";
                     break;
                 }
                 case 4:
                 {
                     isOk = mgr.CanConstructBuildingDetailed(teamId, BuildingType.ResourceOutpost, out _, out string fail);
-                    title = "KAYNAK KAMPI (İşçisiz Otomatik Üretim)  —  Kısayol: [E]";
-                    costLine = "Maliyet: 40 Odun, 10 Altın   •   Sabit Yapı (Sel Öncesi [V] ile %50 İadeli Sökülebilir)";
+                    title = "KAYNAK KAMPI (İşçisiz Otomatik Üretim)   [E]";
+                    costLine = "Maliyet: 40 Odun, 10 Altın, Sabit Yapı (Sel Öncesi [V] ile %50 İadeli Sökülebilir)";
                     desc = "Askerlerinle ele geçirdiğin (senin rengine dönen) Erzak, Odun veya Altın/Kömür noktasının üzerine kurulur ve işçiye gerek kalmadan sürekli otomatik gelir üretir!";
-                    reqLine = isOk ? "<color=#7EE88A>✓ Kurmaya Hazır — Tıkla ve ele geçirdiğin kaynak noktasına yerleştir</color>" : $"<color=#FF6858>! {fail}</color>";
+                    reqLine = isOk ? "<color=#7EE88A>Kurmaya Hazır, Tıkla ve ele geçirdiğin kaynak noktasına yerleştir</color>" : $"<color=#FF6858>! {fail}</color>";
                     break;
                 }
                 case 5:
                 {
                     isOk = mgr.CanConstructBuildingDetailed(teamId, BuildingType.WarCamp, out _, out string fail);
-                    title = "SAVAŞ KAMPI (İkinci Kışla & Terfi Merkezi)  —  Kısayol: [T]";
-                    costLine = "Maliyet: 20 Erzak, 65 Odun, 25 Altın   •   Can: 750 HP   •   En Fazla 2 Adet (Göçebe)";
+                    title = "SAVAŞ KAMPI (İkinci Kışla & Terfi Merkezi)   [T]";
+                    costLine = "Maliyet: 20 Erzak, 65 Odun, 25 Altın, Can: 750 HP, En Fazla 2 Adet (Göçebe)";
                     desc = "İkinci paralel asker üretim kuyruğu açar (ordunu 2x hızlı büyütür) VE Kalkan Duvarı+, Tepe Oku+, Meşale+ kalıcı ordu geliştirmelerinin kilidini açar!";
-                    reqLine = isOk ? "<color=#7EE88A>✓ Kurmaya Hazır — Tıkla ve üssünün yakınına yerleştir</color>" : $"<color=#FF6858>! {fail}</color>";
+                    reqLine = isOk ? "<color=#7EE88A>Kurmaya Hazır, Tıkla ve üssünün yakınına yerleştir</color>" : $"<color=#FF6858>! {fail}</color>";
                     break;
                 }
                 case 6:
                 {
                     isOk = mgr.CanConstructBuildingDetailed(teamId, BuildingType.Hearth, out _, out string fail);
-                    title = "OCAK (Kış Isısı & Asker Şifa Alanı)  —  Kısayol: [G]";
-                    costLine = "Maliyet: 45 Odun, 20 Altın   •   Can: 460 HP   •   Etki Çapı: 22m (Sabit Yapı)";
+                    title = "OCAK (Kış Isısı & Asker Şifa Alanı)   [G]";
+                    costLine = "Maliyet: 45 Odun, 20 Altın, Can: 460 HP, Etki Çapı: 22m (Sabit Yapı)";
                     desc = "22m çevresindeki dost askerleri saniyede +4.5 HP iyileştirir ve Kış & Don krizinde yakındaki Kaynak Kamplarının -%50 donma cezasını tamamen engeller!";
-                    reqLine = isOk ? "<color=#7EE88A>✓ Kurmaya Hazır — Kaynakların veya savunma hattının yanına kur</color>" : $"<color=#FF6858>! {fail}</color>";
+                    reqLine = isOk ? "<color=#7EE88A>Kurmaya Hazır, Kaynakların veya savunma hattının yanına kur</color>" : $"<color=#FF6858>! {fail}</color>";
                     break;
                 }
                 case 7:
                 {
                     isOk = mgr.CanConstructBuildingDetailed(teamId, BuildingType.Watchtower, out _, out string fail);
-                    title = "GÖZCÜ KULESİ (Ana Kamp Savunması)  —  Kısayol: [Y]";
-                    costLine = $"Maliyet: 65 Odun, 55 Altın   •   Can: 360 HP   •   En Fazla {mgr.Config.MaxWatchtowers} Adet   •   İnşa: {mgr.Config.WatchtowerBuildTime:F0} sn";
+                    title = "GÖZCÜ KULESİ (Ana Kamp Savunması)   [Y]";
+                    costLine = $"Maliyet: 65 Odun, 55 Altın, Can: 360 HP, En Fazla {mgr.Config.MaxWatchtowers} Adet, İnşa: {mgr.Config.WatchtowerBuildTime:F0} sn";
                     desc = $"Sadece Ana Kamp yakınına ({mgr.Config.WatchtowerMaxDistFromTH:F0}m) kurulur ve taşınmaz. 10 sn inşa süresinden sonra 24m menzile otomatik ok atar. Kuleye sol tıklayıp [Del] ile %50 iadeli yıkabilirsin.";
-                    reqLine = isOk ? "<color=#7EE88A>✓ Kurmaya Hazır — Ana Kamp yakınına yerleştir</color>" : $"<color=#FF6858>! {fail}</color>";
+                    reqLine = isOk ? "<color=#7EE88A>Kurmaya Hazır, Ana Kamp yakınına yerleştir</color>" : $"<color=#FF6858>! {fail}</color>";
                     break;
                 }
                 case 8:
-                    title = "GÖÇEBE KAMP TAŞIMA (Kervan Göçü)  —  Kısayol: [R]";
-                    costLine = "Maliyet: ÜCRETSİZ   •   Ana Kamp + Tüm Çadırlar + Savaş Kampları Birlikte Taşınır!";
+                    title = "GÖÇEBE KAMP TAŞIMA (Kervan Göçü)   [R]";
+                    costLine = "Maliyet: ÜCRETSİZ, Ana Kamp + Tüm Çadırlar + Savaş Kampları Birlikte Taşınır!";
                     desc = "Sel dalgası yaklaşırken kıyı ve vadilerden Yüksek Platolara veya Merkez Taç Kalesi'ne taşınmanı sağlar. Göç sırasında kervanlar Akıncı baskınlarına karşı savunmasızdır!";
-                    reqLine = "<color=#7EE88A>✓ Hazır — Tıkla ve taşınmak istediğin yüksek/güvenli bölgeyi seç</color>";
+                    reqLine = "<color=#7EE88A>Hazır, Tıkla ve taşınmak istediğin yüksek/güvenli bölgeyi seç</color>";
                     break;
                 case 9:
-                    title = "KIYI VE VADİ KAMPLARINI SÖK  —  Kısayol: [V]";
+                    title = "KIYI VE VADİ KAMPLARINI SÖK   [V]";
                     costLine = "İade: +%50 Odun ve Altın (20 Odun + 5 Altın / kamp)";
                     desc = "Sel yaklaşırken sular altında kalacak kıyı ve vadi Kaynak Kamplarını yıkılmadan önce sökerek maliyetlerinin yarısını kurtarır!";
                     reqLine = "<color=#FFE27A>Tıkla veya [V]'ye bas: Yüksek Plato altındaki tüm kaynak kamplarını anında söker</color>";
@@ -1456,9 +1729,9 @@ namespace RTS.Gameplay
                         title = "MEŞALE BASKINI (Kalıcı Terfi)";
                         desc = "Akıncıların hareket hızını +%15 ve düşman binalarına/kervanlarına verdikleri kuşatma hasarını +%30 artırır.";
                     }
-                    costLine = "Maliyet: 35 Erzak, 35 Odun, 80 Altın   •   Gereksinim: Savaş Kampı";
-                    reqLine = unlocked ? "<color=#7EE88A>✓ Bu geliştirme zaten aktif!</color>"
-                            : isOk ? "<color=#7EE88A>✓ Araştırmaya Hazır — Anında açmak için tıkla</color>"
+                    costLine = "Maliyet: 35 Erzak, 35 Odun, 80 Altın, Gereksinim: Savaş Kampı";
+                    reqLine = unlocked ? "<color=#7EE88A>Bu geliştirme zaten aktif!</color>"
+                            : isOk ? "<color=#7EE88A>Araştırmaya Hazır, Anında açmak için tıkla</color>"
                             : $"<color=#FF6858>! {fail}</color>";
                     break;
                 }
@@ -1493,7 +1766,7 @@ namespace RTS.Gameplay
             for (int g = 0; g < 6; g++)
             {
                 int cnt = pc.GetControlGroupCount(g + 1);
-                _groupPillTexts[g].text = cnt > 0 ? $"{g + 1}·{cnt}" : $"{g + 1}";
+                _groupPillTexts[g].text = cnt > 0 ? $"{g + 1} ({cnt})" : $"{g + 1}";
                 _groupPillBgs[g].color = cnt > 0 ? new Color(0.42f, 0.56f, 0.72f) : new Color(0.26f, 0.29f, 0.34f);
             }
 
@@ -1514,7 +1787,7 @@ namespace RTS.Gameplay
             }
             if (pc.SelectedUnits.Count == 0)
             {
-                _selText.text = "<color=#A8A296>Seçim yok — sol tık veya kutu çizerek asker seç.</color>";
+                _selText.text = "<color=#A8A296>Seçim yok, sol tık veya kutu çizerek asker seç.</color>";
                 return;
             }
             int sv = 0, sr = 0, sa = 0, sc = 0;
@@ -1559,7 +1832,9 @@ namespace RTS.Gameplay
         private void SetTutorialStep(int step)
         {
             _tutStep = step;
-            if (step == 6) _tutDoneTimer = 8f;
+            if (step >= 99) TutorialDone = true; // finished or closed: next matches start with the full HUD
+            if (step == 8) _tutDoneTimer = 11f;
+            if (step == 9) _tutDoneTimer = 6f;
         }
 
         private void CountMyNodes(int team, out int ownedTotal, out int outposts, out NetworkResourceNode freeOwned, out NetworkResourceNode nearestNeutral)
@@ -1624,15 +1899,22 @@ namespace RTS.Gameplay
             bool hasSelected = pc != null && (pc.HasSelectedUnitsOnce || pc.SelectedUnits.Count > 0);
             bool inScoutPhase = mgr.CurrentPhase == ClimatePhase.ScoutSetup;
 
-            // Step progression:
-            // 0 = Drag-select units
-            // 1 = Capture a resource node
-            // 2 = Build a Resource Outpost on the captured node
-            // 3 = Observe top-bar +X/dk income increase (and wait if ScoutSetup still active)
-            // 4 = Open BİRLİK [U] & click Kalkanlı [Z]
-            // 5 = Training in progress
-            // 6 = Done!
-            if (_tutStep == 0 && hasSelected) _tutStep = 1;
+            // Steps (short, one action each, the target always glows):
+            // 0 select · 1 capture a zone · 2 build an outpost · 3 income · 4 open units · 5 training
+            // 6 War Camp · 7 first upgrade · 8 seasons / migration info · 9 done
+            bool hasWarCamp = false;
+            for (int b = 0; b < NetworkBuilding.AllBuildings.Count; b++)
+            {
+                NetworkBuilding bld = NetworkBuilding.AllBuildings[b];
+                if (bld != null && bld.IsSpawned && bld.OwnerTeamId.Value == myTeam && bld.BType == BuildingType.WarCamp) { hasWarCamp = true; break; }
+            }
+            NetPlayerEconomyState myPs = mgr.PlayersNet[myTeam];
+            bool hasUpgrade = myPs.UpgradesMask != 0;
+
+            NetworkBuilding myHall = RTSPlayerController.FindTeamTownHall(myTeam);
+            bool campSettled = myHall != null && !myHall.AwaitingFirstDeploy.Value &&
+                               (myHall.CurrentTHState == TownHallState.Deployed || myHall.CurrentTHState == TownHallState.Unpacking);
+            if (_tutStep == 0 && campSettled) _tutStep = 1;
             if (_tutStep == 1 && (capturedNewNode || builtNewOutpost)) _tutStep = 2;
             if (_tutStep == 2 && builtNewOutpost) { _tutStep = 3; _tutIncomeTimer = 6.5f; }
             if (_tutStep == 3)
@@ -1645,6 +1927,8 @@ namespace RTS.Gameplay
             }
             if (_tutStep >= 4 && _tutStep < 6 && trained) SetTutorialStep(6);
             else if (_tutStep == 4 && queued > 0) _tutStep = 5;
+            if (_tutStep == 6 && hasWarCamp) SetTutorialStep(7);
+            if (_tutStep == 7 && hasUpgrade) SetTutorialStep(8);
 
             Vector2 target = Vector2.zero;
             bool hasTarget = false;
@@ -1657,20 +1941,18 @@ namespace RTS.Gameplay
             {
                 case 0:
                 {
-                    if (_tutPingTimer <= 0f && BattleVFX.Instance != null)
+                    if (_tutPingTimer <= 0f && BattleVFX.Instance != null && myHall != null)
                     {
                         _tutPingTimer = 1.4f;
-                        Color ringCol = new Color(1f, 0.86f, 0.35f, 0.95f);
-                        for (int u = 0; u < NetworkUnit.AllUnits.Count; u++)
-                        {
-                            NetworkUnit unit = NetworkUnit.AllUnits[u];
-                            if (unit != null && unit.IsSpawned && unit.OwnerTeamId.Value == myTeam)
-                                BattleVFX.Instance.SpawnRing(unit.transform.position, 4.0f, 1.1f, ringCol);
-                        }
+                        BattleVFX.Instance.SpawnRing(myHall.transform.position, 7f, 1.1f, new Color(1f, 0.86f, 0.35f, 0.95f));
                     }
-                    _tutText.text = "<b>1/5  Askerlerini Seç</b>\n" +
-                                    "Ana Kampın yanındaki askerleri seçmek için <b>sol tıkla basılı tutup kutu çiz</b> (veya <b>F</b>).\n" +
-                                    "<color=#A8A296>Sarı halkalar başlangıç askerlerinin yerini gösterir.</color>";
+                    bool placing = pc != null && pc.CurrentMode == PlacementCommandMode.RelocateNomadCamp;
+                    bool moving = myHall != null && !myHall.AwaitingFirstDeploy.Value;
+                    _tutText.text = moving
+                        ? "<color=#E07B39><b>1/7  KAMP KURULUYOR</b></color>\nKervan yerine gidiyor. Varınca kamp açılır."
+                        : placing
+                            ? "<color=#E07B39><b>1/7  KAMPINI KUR</b></color>\nYerleşmek istediğin yere <b>sol tıkla</b>.\n<color=#A8A296>Kıyı zengin ama sel basar, yayla güvenlidir.</color>"
+                            : "<color=#E07B39><b>1/7  KAMPINI KUR</b></color>\nKervanını yerleştir: aşağıdaki düğmeye ya da <b>Space</b> tuşuna bas.";
                     break;
                 }
                 case 1:
@@ -1680,9 +1962,8 @@ namespace RTS.Gameplay
                         _tutPingTimer = 1.4f;
                         BattleVFX.Instance.SpawnRing(nearestNeutral.transform.position, 9.5f, 1.15f, new Color(0.45f, 0.92f, 1f, 0.95f));
                     }
-                    _tutText.text = "<b>2/5  Kaynak Bölgesi Ele Geçir</b>\n" +
-                                    "Seçili askerlerinle mavi halkayla işaretli kaynak noktasına <b>sağ tıkla</b>.\n" +
-                                    "<color=#A8A296>Askerlerin orada durdukça bölge senin rengine döner.</color>";
+                    _tutText.text = "<color=#E07B39><b>2/7  İLK BÖLGEYİ AL</b></color>\n" +
+                                    "Gözcünü seç (sol tık), sonra <b>mavi halkaya sağ tıkla</b>.\n<color=#A8A296>Gözcü orada durunca bölge senin olur.</color>";
                     break;
                 }
                 case 2:
@@ -1695,56 +1976,41 @@ namespace RTS.Gameplay
                             _tutPingTimer = 1.2f;
                             BattleVFX.Instance.SpawnRing(freeOwned.transform.position, 9.5f, 1.0f, new Color(0.45f, 1f, 0.55f, 0.95f));
                         }
-                        _tutText.text = "<b>3/5  Kaynak Kampını Yerleştir</b>\n" +
-                                        "Ele geçirdiğin (yeşil halkalı) kaynak noktasının üzerine <b>sol tıkla</b>!\n" +
-                                        "<color=#A8A296>Kaynak Kampı işçi gerekmeden otomatik gelir üretir.</color>";
+                        _tutText.text = "<color=#FFD36A><b>3/7  KAMPI YERLEŞTİR</b></color>\n" +
+                                        "<b>Yeşil halkaya sol tıkla.</b>\n<color=#A8A296>Kamp, işçisiz sürekli kaynak üretir.</color>";
                     }
                     else if (_page != CmdPage.Build)
                     {
-                        _tutText.text = "<b>3/5  Kaynak Kampı Kur</b>\n" +
-                                        "Bölge senin! Şimdi sol alttaki <color=#FFD36A><b>İNŞA [H]</b></color> düğmesine tıkla.\n" +
-                                        "<color=#A8A296>Ele geçirdiğin bölgelere Kaynak Kampı kurunca gelir başlar.</color>";
+                        _tutText.text = "<color=#FFD36A><b>3/7  KAYNAK KAMPI KUR</b></color>\n" +
+                                        "Bölge senin! <b>İNŞA [H]</b> düğmesine tıkla.";
                         hasTarget = true;
                         target = new Vector2(14f + 166f, 14f + 62f);
                         glowSize = 104f;
                     }
                     else
                     {
-                        _tutText.text = "<b>3/5  Kaynak Kampı Seç</b>\n" +
-                                        "<color=#FFD36A><b>Kaynak Kampı [E]</b></color> simgesine tıkla, sonra ele geçirdiğin kaynak noktasına yerleştir.\n" +
-                                        "<color=#A8A296>Maliyet: 40 Odun, 10 Altın.</color>";
+                        _tutText.text = "<color=#FFD36A><b>3/7  KAYNAK KAMPI KUR</b></color>\n" +
+                                        "<b>Kaynak Kampı [E]</b> simgesine tıkla.\n<color=#A8A296>40 Odun, 10 Altın</color>";
                         hasTarget = true;
                         target = new Vector2(248f + 18f + 100f + 45f, 14f + 176f - 38f - 45f);
                         glowSize = 104f;
-                        arrowFromLeft = false;
                     }
                     break;
                 }
                 case 3:
                 {
                     EcoBreakdown eco = ComputeBreakdown(mgr, myTeam);
-                    if (inScoutPhase)
-                    {
-                        float rem = Mathf.Max(0f, mgr.ClimateNet.Value.PhaseTimeRemaining);
-                        _tutText.text = $"<b>4/5  Kaynak Kampın Kuruldu!</b>\n" +
-                                        $"Üst bardaki <b>+X/dk</b> gelirin Keşif bitince (<b>{rem:F0} sn</b>) otomatik akmaya başlayacak.\n" +
-                                        "<color=#A8A296>Bu sürede yakındaki başka bir kaynak bölgesini daha alabilirsin.</color>";
-                    }
-                    else
-                    {
-                        _tutText.text = "<b>4/5  Üst Bardaki Gelirin Arttı!</b>\n" +
-                                        $"Üst sol kaynak çubuğuna bak: <b>Erzak {Rate(eco.NetF)}  Odun {Rate(eco.NetT)}  Altın {Rate(eco.NetG)}</b>\n" +
-                                        "<color=#A8A296>Kaynak Kampın işçi olmadan sürekli kaynak üretiyor. Şimdi asker yetiştirelim!</color>";
-                    }
+                    _tutText.text = inScoutPhase
+                        ? $"<color=#9BE38A><b>KAMP KURULDU!</b></color>\nGelir, keşif bitince (<b>{Mathf.Max(0f, mgr.ClimateNet.Value.PhaseTimeRemaining):F0} sn</b>) akmaya başlar.\n<color=#A8A296>Bu arada bir bölge daha al.</color>"
+                        : $"<color=#9BE38A><b>GELİRİN ARTTI!</b></color>\nSol üstte: Erzak {Rate(eco.NetF)}  Odun {Rate(eco.NetT)}  Altın {Rate(eco.NetG)}\n<color=#A8A296>Kırmızı = azalıyor. Erzak eksiye düşerse Erzak bölgesi al.</color>";
                     break;
                 }
                 case 4:
                 {
                     if (_page != CmdPage.Units)
                     {
-                        _tutText.text = "<b>5/5  İlk Askerini Yetiştir</b>\n" +
-                                        "Artan gelirinle ordu kur: sol alttaki <color=#FFD36A><b>BİRLİK [U]</b></color> düğmesine tıkla.\n" +
-                                        "<color=#A8A296>Askerler bölge alır, kampını korur ve rakibe saldırır.</color>";
+                        _tutText.text = "<color=#FFD36A><b>4/7  ASKER ÜRET</b></color>\n" +
+                                        "<b>BİRLİK [U]</b> düğmesine tıkla.";
                         hasTarget = true;
                         target = new Vector2(14f + 58f, 14f + 62f);
                         glowSize = 104f;
@@ -1752,9 +2018,9 @@ namespace RTS.Gameplay
                     else
                     {
                         bool ok = mgr.CanQueueUnitDetailed(myTeam, UnitType.Vanguard, out ResourceBundle cost, out string fail);
-                        _tutText.text = "<b>5/5  Kalkanlı Yetiştir</b>\n" +
-                                        $"<b>Kalkanlı [Z]</b>'ye tıkla — Maliyet: {FormatColoredBundleShort(mgr.PlayersNet[myTeam], cost)}\n" +
-                                        (ok ? "<color=#9BE38A>Kaynağın yeterli, Ana Kamp'ta eğitim hemen başlar.</color>" : $"<color=#FF8A6A>Şu an olmuyor: {fail}</color>");
+                        _tutText.text = "<color=#FFD36A><b>4/7  ASKER ÜRET</b></color>\n" +
+                                        "<b>Kalkanlı [Z]</b>'ye tıkla. Sağdaki panel kimin kimi yendiğini gösterir.\n" +
+                                        (ok ? "<color=#9BE38A>Kaynağın yeterli.</color>" : $"<color=#FF8A6A>{fail}</color>");
                         hasTarget = true;
                         target = new Vector2(248f + 18f + 45f, 14f + 176f - 38f - 45f);
                         glowSize = 104f;
@@ -1771,21 +2037,76 @@ namespace RTS.Gameplay
                         if (bld != null && bld.IsSpawned && bld.OwnerTeamId.Value == myTeam && bld.CraftQueueCount.Value > 0)
                             prog = Mathf.Max(prog, bld.CraftProgress.Value);
                     }
-                    _tutText.text = $"<b>Eğitim sürüyor…  %{prog * 100f:F0}</b>\n" +
-                                    "Asker Ana Kamp'ın yanında belirecek.\n" +
-                                    "<color=#A8A296>Üst bardaki +X/dk sayıları anlık gelir hızını gösterir.</color>";
+                    _tutText.text = $"<color=#FFD36A><b>EĞİTİM SÜRÜYOR  %{prog * 100f:F0}</b></color>\n" +
+                                    "Büyük simge yetişen asker, küçükler sıradakiler (en fazla 4).\n<color=#A8A296>Asker Ana Kamp'ın yanında çıkar.</color>";
                     hasTarget = _page == CmdPage.Units;
-                    target = new Vector2(248f + 342f + 120f, 14f + 176f - 70f);
+                    target = new Vector2(248f + 342f + 15f, 14f + 176f - 96f);
                     glowSize = 0f;
                     break;
                 }
+                case 6:
+                {
+                    if (_page != CmdPage.Build)
+                    {
+                        _tutText.text = "<color=#FFD36A><b>5/7  SAVAŞ KAMPI KUR</b></color>\n" +
+                                        "<b>İNŞA [H]</b> içinden <b>Savaş Kampı [T]</b>.\n<color=#A8A296>2. üretim sırası + geliştirmeleri açar.</color>";
+                        hasTarget = true;
+                        target = new Vector2(14f + 166f, 14f + 62f);
+                        glowSize = 104f;
+                    }
+                    else
+                    {
+                        _tutText.text = "<color=#FFD36A><b>5/7  SAVAŞ KAMPI KUR</b></color>\n" +
+                                        "<b>Savaş Kampı [T]</b>'ye tıkla, kampının yanına yerleştir.\n<color=#A8A296>20 Erzak, 65 Odun, 25 Altın</color>";
+                        hasTarget = true;
+                        target = new Vector2(248f + 18f + 200f + 45f, 14f + 176f - 38f - 45f);
+                        glowSize = 104f;
+                    }
+                    break;
+                }
+                case 7:
+                {
+                    if (_page != CmdPage.Upgrades)
+                    {
+                        _tutText.text = "<color=#FFD36A><b>6/7  GELİŞTİRME AÇ</b></color>\n" +
+                                        "Sol alttaki <b>GELİŞTİR</b> düğmesine tıkla.\n<color=#A8A296>Kırmızı sayı = alınabilecek geliştirme.</color>";
+                        hasTarget = true;
+                        target = new Vector2(14f + 44f, 14f + 140f);
+                        glowSize = 70f;
+                    }
+                    else
+                    {
+                        _tutText.text = "<color=#FFD36A><b>6/7  GELİŞTİRME AÇ</b></color>\n" +
+                                        "En çok kullandığın askerin geliştirmesini seç.\n<color=#A8A296>Kalıcıdır, tüm o tür askerlere işler.</color>";
+                        hasTarget = true;
+                        target = new Vector2(248f + 18f + 45f, 14f + 176f - 38f - 45f);
+                        glowSize = 104f;
+                        arrowFromLeft = true;
+                    }
+                    break;
+                }
+                case 8:
+                {
+                    _tutText.text = "<color=#FFD36A><b>7/7  MEVSİMLERE DİKKAT</b></color>\n" +
+                                    "Üstteki sayaç bir sonraki krizi gösterir. Kriz yaklaşınca\nekranın ortasında uyarı çıkar. <b>Sel gelince [R] ile yükseğe göç et!</b>";
+                    hasTarget = true;
+                    target = new Vector2(14f + 112f, 14f + 140f);
+                    glowSize = 70f;
+                    _tutDoneTimer -= Time.unscaledDeltaTime;
+                    if (_tutDoneTimer <= 0f) SetTutorialStep(9);
+                    break;
+                }
                 default:
-                    _tutText.text = "<b><color=#9BE38A>Rehber Tamamlandı!</color></b>\n" +
-                                    "Daha fazla bölge al, <b>Kaynak Kampı</b> kur, ordunu büyüt ve iklim krizlerinde <b>[R]</b> ile yüksek platolara göç et.";
+                    _tutText.text = "<b><color=#9BE38A>REHBER TAMAMLANDI!</color></b>\n" +
+                                    "Bölge al, Kaynak Kampı kur, ordunu büyüt, krizlerde göç et.\n<color=#A8A296>Son ayakta kalan kazanır.</color>";
                     _tutDoneTimer -= Time.unscaledDeltaTime;
                     if (_tutDoneTimer <= 0f) SetTutorialStep(99);
                     break;
             }
+
+            bool showAction = _tutStep == 0 && myHall != null && myHall.AwaitingFirstDeploy.Value &&
+                              (pc == null || pc.CurrentMode != PlacementCommandMode.RelocateNomadCamp);
+            if (_tutActionBtn.gameObject.activeSelf != showAction) _tutActionBtn.gameObject.SetActive(showAction);
 
             bool tipOpen = _tooltipPanel.activeSelf;
             if (_tutRoot.activeSelf == tipOpen) _tutRoot.SetActive(!tipOpen);
@@ -1913,7 +2234,7 @@ namespace RTS.Gameplay
             if (!scout && th != null && th.CurrentTHState == TownHallState.Deployed)
             {
                 float scav = e.Underdog ? 1.35f : 1f;
-                e.ThF = 1.6f * scav; e.ThT = 1.5f * scav; e.ThG = 1.35f * scav;
+                e.ThF = 2.1f * scav; e.ThT = 1.5f * scav; e.ThG = 1.35f * scav;
             }
 
             int centerNodes = 0;
@@ -2008,9 +2329,9 @@ namespace RTS.Gameplay
                     sb.Append("<color=#B8B0A0>Her asker nüfus kullanır (Akıncı daha fazla).</color>\n\n");
                     sb.Append($"Ana Kamp: {mgr.Config.BaseTownHallSupply}   +   {e.Yurts} Çadır × {mgr.Config.YurtSupplyBonus}\n");
                     sb.Append($"Bakım çarpanı: <b>×{e.UpkeepMult:F2}</b>  (ordu kademesi ×{e.Bracket:F2})\n");
-                    sb.Append($"Sahip olunan bölge: {e.Zones}  ·  Kaynak kampı: {e.NF + e.NT + e.NG}\n\n");
+                    sb.Append($"Sahip olunan bölge: {e.Zones}, Kaynak kampı: {e.NF + e.NT + e.NG}\n\n");
                     sb.Append(ps.CurrentSupply + 1f > ps.SupplyCap
-                        ? "<color=#FF7A5C><b>Nüfus dolu → [Q] Çadır kur (+5)</b></color>"
+                        ? "<color=#FF7A5C><b>Nüfus dolu, [Q] Çadır kur (+5)</b></color>"
                         : $"<color=#9BE38A>{ps.SupplyCap - ps.CurrentSupply:F0} birimlik yer var.</color>");
                     break;
             }
@@ -2115,7 +2436,8 @@ namespace RTS.Gameplay
                     bool ok = mgr.CanQueueUnitDetailed(teamId, uType, out ResourceBundle cost, out _);
                     string costStr = FormatColoredBundleShort(ps, cost);
                     float neededSup = uType == UnitType.Raider ? mgr.Config.RaiderSupply : 1f;
-                    string extra = ps.CurrentSupply + neededSup > ps.SupplyCap ? "\n<color=#FF6858>NÜFUS DOLU</color>" : "\n<color=#8FA4B8>Asker Üret</color>";
+                    string beats = index == 0 ? "Akıncı" : index == 1 ? "Kalkanlı" : "Okçu";
+                    string extra = ps.CurrentSupply + neededSup > ps.SupplyCap ? "\n<color=#FF6858>NÜFUS DOLU</color>" : $"\n<color=#9BE38A>Yener: {beats}</color>";
                     subText = costStr + extra;
                     bgColor = ok ? readyUnitCol : lockedCol;
                     return;
@@ -2165,7 +2487,7 @@ namespace RTS.Gameplay
                     bool unlocked = ((LineUpgradeFlags)ps.UpgradesMask & flag) != 0;
                     if (unlocked)
                     {
-                        subText = "<color=#7EE88A><b>AÇILDI ✓</b></color>\n<color=#9BE38A>Aktif Terfi</color>";
+                        subText = "<color=#7EE88A><b>AÇILDI</b></color>\n<color=#9BE38A>Aktif Terfi</color>";
                         bgColor = new Color(0.14f, 0.38f, 0.24f, 1f);
                         return;
                     }
@@ -2193,6 +2515,7 @@ namespace RTS.Gameplay
             if (mgr == null) return;
             int myTeam = mgr.GetLocalPlayerTeamId();
             if (myTeam < 0) return;
+            if (IsActionLocked(index)) return;
 
             switch (index)
             {

@@ -1,5 +1,7 @@
+using System.Collections.Generic;
 using Unity.Netcode;
 using UnityEngine;
+using UnityEngine.AI;
 using RTS.Simulation;
 
 namespace RTS.Gameplay
@@ -26,6 +28,12 @@ namespace RTS.Gameplay
         private WorldBillboardLabel _label;
         private Renderer _beaconRenderer;
         private float _popupTimer;
+
+        // Server-side path following so the herd walks around rivers, lakes and the sea instead of wading through
+        private readonly List<Vector3> _path = new List<Vector3>();
+        private int _pathIdx;
+        private float _repathTimer;
+        private Vector3 _pathDest = new Vector3(float.MaxValue, 0f, 0f);
 
         public SubEventType Type => (SubEventType)EventType.Value;
 
@@ -80,23 +88,67 @@ namespace RTS.Gameplay
             }
 
             if (Type == SubEventType.MuffaloMigration)
-            {
-                Vector3 pos = transform.position;
-                Vector3 dest = SyncedDestination.Value;
-                Vector3 flatTarget = new Vector3(dest.x, pos.y, dest.z);
-                if ((flatTarget - pos).sqrMagnitude > 2.0f)
-                {
-                    Vector3 next = Vector3.MoveTowards(pos, flatTarget, MigrationSpeed * Time.deltaTime);
-                    if (IslandTerrainRuntime.Instance != null)
-                        next.y = IslandTerrainRuntime.Instance.SampleWalkableSurfaceY(next);
-                    transform.position = next;
-                    if ((next - pos).sqrMagnitude > 0.0001f)
-                        transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation((flatTarget - pos).normalized), 8f * Time.deltaTime);
-                }
-            }
+                ServerMoveHerd();
 
             if ((transform.position - SyncedPos.Value).sqrMagnitude > 0.004f)
                 SyncedPos.Value = transform.position;
+        }
+
+        private void ServerMoveHerd()
+        {
+            Vector3 pos = transform.position;
+            Vector3 dest = SyncedDestination.Value;
+            Vector3 flatDest = new Vector3(dest.x, pos.y, dest.z);
+            if ((flatDest - pos).sqrMagnitude <= 2.0f) return;
+
+            // Re-plan when the destination changes and every few seconds (the flood reshapes the walkable map)
+            _repathTimer -= Time.deltaTime;
+            if (_repathTimer <= 0f || (dest - _pathDest).sqrMagnitude > 1f)
+            {
+                _repathTimer = 4f;
+                _pathDest = dest;
+                ServerRepath(pos, dest);
+            }
+            if (_path.Count == 0 || _pathIdx >= _path.Count) return; // no dry route: the herd waits instead of swimming
+
+            Vector3 corner = _path[_pathIdx];
+            Vector3 flatCorner = new Vector3(corner.x, pos.y, corner.z);
+            if ((flatCorner - pos).sqrMagnitude < 1.5f * 1.5f)
+            {
+                _pathIdx++;
+                return;
+            }
+
+            Vector3 next = Vector3.MoveTowards(pos, flatCorner, MigrationSpeed * Time.deltaTime);
+            IslandTerrainRuntime terrain = IslandTerrainRuntime.Instance;
+            if (terrain != null)
+            {
+                if (terrain.IsPositionSubmerged(next))
+                {
+                    _repathTimer = 0f; // water ahead (e.g. the sea rose): stop and plan again next frame
+                    return;
+                }
+                next.y = terrain.SampleWalkableSurfaceY(next);
+            }
+            transform.position = next;
+            Vector3 dir = flatCorner - pos;
+            dir.y = 0f;
+            if (dir.sqrMagnitude > 0.0001f)
+                transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(dir.normalized), 8f * Time.deltaTime);
+        }
+
+        private void ServerRepath(Vector3 from, Vector3 dest)
+        {
+            _path.Clear();
+            _pathIdx = 0;
+            if (!NavMesh.SamplePosition(from, out NavMeshHit a, 14f, NavMesh.AllAreas)) return;
+            if (!NavMesh.SamplePosition(dest, out NavMeshHit b, 30f, NavMesh.AllAreas)) return;
+            NavMeshPath navPath = new NavMeshPath();
+            if (!NavMesh.CalculatePath(a.position, b.position, NavMesh.AllAreas, navPath)) return;
+            if (navPath.status == NavMeshPathStatus.PathInvalid) return;
+            Vector3[] corners = navPath.corners;
+            for (int i = 0; i < corners.Length; i++) _path.Add(corners[i]);
+            if (_path.Count > 1) _pathIdx = 1; // corner 0 is where we already stand
         }
 
         private void UpdateClaimFeedbackVisuals()
@@ -139,12 +191,12 @@ namespace RTS.Gameplay
 
                 if (claimer == -2)
                 {
-                    _label.SetTextAndColor($"{title}\nÇATIŞMA — Düşmanı uzaklaştır!\n{barStr}", new Color(1f, 0.42f, 0.32f));
+                    _label.SetTextAndColor($"{title}\nÇATIŞMA, Düşmanı uzaklaştır!\n{barStr}", new Color(1f, 0.42f, 0.32f));
                 }
                 else if (claimer >= 0)
                 {
                     Color tc = Color.Lerp(RTSTeamColors.GetColor(claimer), Color.white, 0.35f);
-                    _label.SetTextAndColor($"{title} · TOPLANIYOR (T{claimer + 1})\n{reward}  {barStr}", tc);
+                    _label.SetTextAndColor($"{title}, TOPLANIYOR (T{claimer + 1})\n{reward}  {barStr}", tc);
                 }
                 else
                 {

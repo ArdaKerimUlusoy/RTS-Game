@@ -183,11 +183,11 @@ namespace RTS.Simulation
         public float BaseGoldCoalYield = 3.5f;
 
         // Anti-Snowball Upkeep Brackets (Food per supply per second)
-        public float BaseUpkeepPerSupply = 0.26f;
+        public float BaseUpkeepPerSupply = 0.22f;
         public float Bracket1Supply = 10f;
         public float Bracket2Supply = 18f;
-        public float Bracket2Multiplier = 1.82f;
-        public float Bracket3Multiplier = 2.90f;
+        public float Bracket2Multiplier = 1.5f;
+        public float Bracket3Multiplier = 2.2f;
 
         // Anti-Snowball & Catch-Up Modifiers
         public float CenterNodeMaintenancePerSec = 1.90f;

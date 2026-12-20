@@ -238,8 +238,21 @@ namespace RTS.Gameplay
 
             float pulseScale = 2.6f + 0.45f * Mathf.Sin(Time.unscaledTime * 5f);
 
+            // Players only see their own (and allied) order lines; spectators see everyone's.
+            RTSMatchManager mgrLocal = RTSMatchManager.Instance;
+            int localTeam = mgrLocal.GetLocalPlayerTeamId();
+            bool spectating = localTeam < 0 || MatchLaunchConfig.Mode == LaunchMode.WatchAI;
+
             for (int team = 0; team < 4; team++)
             {
+                if (!spectating && team != localTeam && !TeamRelations.AreAllies(team, localTeam))
+                {
+                    HideArmyVectorsFrom(team, 0);
+                    _scoutLines[team].enabled = false;
+                    _caravanLines[team].enabled = false;
+                    continue;
+                }
+
                 // 1. One movement vector per ORDER: units sent to the same spot share a line that starts at their own
                 //    centroid; a unit ordered somewhere else gets its own line starting at its feet.
                 NetworkUnit scoutUnit = null;

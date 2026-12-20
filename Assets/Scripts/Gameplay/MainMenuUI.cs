@@ -135,7 +135,7 @@ namespace RTS.Gameplay
         private void OnLobbyNotice(string msg, bool isError)
         {
             if (_lobbyToast == null) return;
-            _lobbyToast.text = (isError ? "<color=#FF8A6A>! " : "<color=#B8F0A0>✓ ") + msg + "</color>";
+            _lobbyToast.text = (isError ? "<color=#FF8A6A>! " : "<color=#B8F0A0>") + msg + "</color>";
             _lobbyToastTimer = 4.5f;
             if (NorthgardHUD.Instance != null && RTSMatchManager.Instance != null && RTSMatchManager.Instance.MatchStarted.Value)
                 NorthgardHUD.Instance.ShowPlayerToast(msg, isError);
@@ -273,9 +273,9 @@ namespace RTS.Gameplay
             UISkin.AsTitle(ht);
             Text it = UISkin.LabelAt(info.transform,
                 "<color=#E9CB8B>1</color>  Askerlerinle kaynak noktalarında durup <b>bölge ele geçir</b>.\n" +
-                "<color=#E9CB8B>2</color>  Bölgeye <b>Kaynak Kampı</b> kur → Erzak, Odun, Altın akar.\n" +
+                "<color=#E9CB8B>2</color>  Bölgeye <b>Kaynak Kampı</b> kur; Erzak, Odun ve Altın akmaya başlar.\n" +
                 "<color=#E9CB8B>3</color>  Gelirle <b>Kalkanlı, Okçu, Akıncı</b> yetiştir.\n" +
-                "<color=#E9CB8B>4</color>  Kuraklık, Kış ve Sel haritayı değiştirir — kampını taşı!\n\n" +
+                "<color=#E9CB8B>4</color>  Kuraklık, Kış ve Sel haritayı değiştirir, kampını taşı!\n\n" +
                 "<color=#A8A296><i>Rakibin tüm Ana Kamplarını yıkan kazanır.</i></color>",
                 15, FontStyle.Normal, TextAnchor.UpperLeft, UISkin.TextLight, new Vector2(0f, 1f), new Vector2(0f, 1f),
                 new Vector2(24f, -54f), new Vector2(412f, 160f));
@@ -293,7 +293,7 @@ namespace RTS.Gameplay
             Image p = CenterPanel("OnlinePanel", _onlineRoot.transform, "frame_wood", Vector2.zero, new Vector2(1240f, 760f));
             Transform c = p.transform;
             Title(c, "ÇEVRİMİÇİ SAVAŞ", 36, -28f, 700f);
-            UISkin.LabelAt(c, "Unity sunucuları üzerinden (Relay + Lobby) — port açmana gerek yok, kodla arkadaşını çağır.", 15, FontStyle.Italic,
+            UISkin.LabelAt(c, "Unity sunucuları üzerinden (Relay + Lobby), port açmana gerek yok, kodla arkadaşını çağır.", 15, FontStyle.Italic,
                 TextAnchor.MiddleCenter, UISkin.TextMuted, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -124f), new Vector2(1100f, 24f));
 
             // Left: create
@@ -342,7 +342,7 @@ namespace RTS.Gameplay
 
             _onlineStatus = UISkin.LabelAt(c, "", 16, FontStyle.Bold, TextAnchor.MiddleCenter, UISkin.TextLight,
                 new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 96f), new Vector2(1100f, 30f));
-            UISkin.Button(c, "◄  GERİ", new Vector2(0f, 44f), new Vector2(220f, 50f), () => ShowScreen(MenuScreen.Main), fontSize: 17,
+            UISkin.Button(c, "GERİ", new Vector2(0f, 44f), new Vector2(220f, 50f), () => ShowScreen(MenuScreen.Main), fontSize: 17,
                 anchor: new Vector2(0.5f, 0f));
         }
 
@@ -370,7 +370,7 @@ namespace RTS.Gameplay
                 anchor: new Vector2(0.5f, 1f));
             UISkin.LabelAt(c, "Kuran oyuncu IP'sini arkadaşına söyler (Windows: komut satırında 'ipconfig').", 13, FontStyle.Italic,
                 TextAnchor.MiddleCenter, UISkin.TextMuted, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -360f), new Vector2(640f, 22f));
-            UISkin.Button(c, "◄  GERİ", new Vector2(0f, 40f), new Vector2(220f, 50f), () => ShowScreen(MenuScreen.Main), fontSize: 17,
+            UISkin.Button(c, "GERİ", new Vector2(0f, 40f), new Vector2(220f, 50f), () => ShowScreen(MenuScreen.Main), fontSize: 17,
                 anchor: new Vector2(0.5f, 0f));
         }
 
@@ -427,7 +427,7 @@ namespace RTS.Gameplay
             }, fontSize: 15, anchor: new Vector2(1f, 1f));
             ((RectTransform)_setVectorsBtn.transform).pivot = new Vector2(1f, 0.5f);
 
-            UISkin.Button(c, "◄  GERİ", new Vector2(0f, 44f), new Vector2(220f, 48f), () => ShowScreen(MenuScreen.Main), fontSize: 16,
+            UISkin.Button(c, "GERİ", new Vector2(0f, 44f), new Vector2(220f, 48f), () => ShowScreen(MenuScreen.Main), fontSize: 16,
                 anchor: new Vector2(0.5f, 0f));
         }
 
@@ -546,7 +546,7 @@ namespace RTS.Gameplay
             _lobbyToast = UISkin.LabelAt(c, "", 16, FontStyle.Bold, TextAnchor.MiddleCenter, Color.white,
                 new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 158f), new Vector2(1200f, 28f));
 
-            Button leave = UISkin.Button(c, "◄  LOBİDEN ÇIK", new Vector2(44f, 60f), new Vector2(240f, 56f), () => ReturnToMainMenu(null),
+            Button leave = UISkin.Button(c, "LOBİDEN ÇIK", new Vector2(44f, 60f), new Vector2(240f, 56f), () => ReturnToMainMenu(null),
                 tint: new Color(0.5f, 0.24f, 0.2f), fontSize: 17, anchor: new Vector2(0f, 0f));
             ((RectTransform)leave.transform).pivot = new Vector2(0f, 0.5f);
             _seatBtn = UISkin.Button(c, "İzleyici Ol", new Vector2(300f, 60f), new Vector2(220f, 56f), OnSeatToggle, fontSize: 16,
@@ -584,7 +584,7 @@ namespace RTS.Gameplay
             r.KindBtn = UISkin.Button(t, "Açık", new Vector2(110f, -22f), new Vector2(110f, 36f), () => OnKindCycle(captured), fontSize: 14,
                 anchor: new Vector2(0f, 0.5f));
             ((RectTransform)r.KindBtn.transform).pivot = new Vector2(0f, 0.5f);
-            r.ArchBtn = UISkin.Button(t, "◄ Savaş Lordu ►", new Vector2(228f, -22f), new Vector2(210f, 36f), () => OnArchCycle(captured), fontSize: 14,
+            r.ArchBtn = UISkin.Button(t, "< Savaş Lordu >", new Vector2(228f, -22f), new Vector2(210f, 36f), () => OnArchCycle(captured), fontSize: 14,
                 anchor: new Vector2(0f, 0.5f));
             ((RectTransform)r.ArchBtn.transform).pivot = new Vector2(0f, 0.5f);
             r.TakeBtn = UISkin.Button(t, "Buraya Otur", new Vector2(228f, -22f), new Vector2(210f, 36f), () =>
@@ -706,7 +706,7 @@ namespace RTS.Gameplay
             if (final)
             {
                 PlayerPrefs.Save();
-                if (_nameSavedLbl != null) _nameSavedLbl.text = "✓ Kaydedildi";
+                if (_nameSavedLbl != null) _nameSavedLbl.text = "Kaydedildi";
             }
         }
 
@@ -798,7 +798,7 @@ namespace RTS.Gameplay
             if (sessions.Count == 0)
             {
                 _onlineStatus.text = string.IsNullOrEmpty(OnlineSessions.LastError) || OnlineSessions.IsSignedIn
-                    ? "Şu an açık oyun yok — sen bir tane kur!"
+                    ? "Şu an açık oyun yok, sen bir tane kur!"
                     : "<color=#FF8A6A>" + OnlineSessions.LastError + "</color>";
                 return;
             }
@@ -1111,7 +1111,7 @@ namespace RTS.Gameplay
                 }
                 bool showArch = isHost && kind == LobbySlotKind.AI;
                 SetActive(row.ArchBtn.gameObject, showArch);
-                if (showArch) UISkin.SetButtonLabel(row.ArchBtn, $"◄ {ArchetypeNames[Mathf.Clamp(s.Archetype, 0, 3)]} ►");
+                if (showArch) UISkin.SetButtonLabel(row.ArchBtn, $"< {ArchetypeNames[Mathf.Clamp(s.Archetype, 0, 3)]} >");
                 bool showTake = kind == LobbySlotKind.Open && !showArch;
                 SetActive(row.TakeBtn.gameObject, showTake);
                 if (showTake)
@@ -1138,7 +1138,7 @@ namespace RTS.Gameplay
                     : "";
                 row.Status.text = kind == LobbySlotKind.Human
                     ? (s.ClientId == NetworkManager.ServerClientId ? "<color=#FFD36A>Kurucu</color>"
-                       : s.Ready ? "<color=#9BE38A>HAZIR ✓</color>" : "<color=#FFB08A>Bekliyor</color>")
+                       : s.Ready ? "<color=#9BE38A>HAZIR</color>" : "<color=#FFB08A>Bekliyor</color>")
                     : kind == LobbySlotKind.AI ? "<color=#C9D8FF>Hazır</color>" : "";
             }
 
@@ -1150,7 +1150,7 @@ namespace RTS.Gameplay
             if (showReady)
             {
                 bool ready = m.LobbySlots[mySlot].Ready;
-                UISkin.SetButtonLabel(_readyBtn, ready ? "HAZIRIM ✓" : "HAZIR DEĞİLİM");
+                UISkin.SetButtonLabel(_readyBtn, ready ? "HAZIRIM" : "HAZIR DEĞİLİM");
                 _readyBtn.GetComponent<Image>().color = ready ? new Color(0.45f, 0.72f, 0.4f) : new Color(0.62f, 0.38f, 0.26f);
             }
             SetActive(_startBtn.gameObject, isHost);
@@ -1167,7 +1167,7 @@ namespace RTS.Gameplay
 
         private string BuildSummary(RTSMatchManager m, bool[] occ, int[] sides, int[] finalSlot)
         {
-            // Group by alliance: "Takım 1: Arda (Mavi), Bot · Dağlı (Kırmızı)"
+            // Group by alliance: "Takım 1: Arda (Mavi), Bot, Dağlı (Kırmızı)"
             var sb = new System.Text.StringBuilder();
             int sideMask = 0;
             for (int i = 0; i < 4; i++) if (occ[i]) sideMask |= 1 << sides[i];
@@ -1189,7 +1189,7 @@ namespace RTS.Gameplay
                 mode = $"{a} vs {bcount}";
             }
             else if (sideCount == occCount && occCount > 2) mode = "Herkes Kendine (FFA)";
-            else if (sideCount <= 1) mode = "<color=#B03020>Tek takım — oynanamaz</color>";
+            else if (sideCount <= 1) mode = "<color=#B03020>Tek takım, oynanamaz</color>";
             else mode = $"{sideCount} takım";
 
             sb.Append($"<b>Mod:</b> {mode}\n");

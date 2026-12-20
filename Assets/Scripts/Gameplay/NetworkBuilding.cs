@@ -29,6 +29,8 @@ namespace RTS.Gameplay
         public NetworkVariable<int> CraftQueueCount = new NetworkVariable<int>(0);
         public NetworkVariable<int> CraftingRole = new NetworkVariable<int>(-1);
         public NetworkVariable<float> CraftProgress = new NetworkVariable<float>(0f);
+        /// <summary>Whole training queue in order, 3 bits per slot: (UnitType + 1) at bits 3*i (0 = empty).</summary>
+        public NetworkVariable<int> QueueCode = new NetworkVariable<int>(0);
         /// <summary>0..1 construction warmup for static defensive buildings (Watchtower). 1 = fully operational.</summary>
         public NetworkVariable<float> BuildProgress = new NetworkVariable<float>(1f);
         private float _currentCraftTotal = 1f;
@@ -55,6 +57,27 @@ namespace RTS.Gameplay
         public BuildingType BType => (BuildingType)Kind.Value;
         public TownHallState CurrentTHState => (TownHallState)NomadState.Value;
         public int QueuedCount => _craftQueue.Count;
+
+        // Match start: the camp arrives packed as a caravan and waits for its first "settle here" order
+        public NetworkVariable<bool> AwaitingFirstDeploy = new NetworkVariable<bool>(false);
+
+        /// <summary>Server: start this Town Hall as a packed caravan standing still until the owner picks a camp spot.</summary>
+        public void ServerStartAsCaravan()
+        {
+            if (!IsServer) return;
+            _relocateTargetPos = transform.position;
+            SyncedDestination.Value = transform.position;
+            AwaitingFirstDeploy.Value = true;
+            if (_caravanAgent != null) _caravanAgent.enabled = false;
+            NomadState.Value = (int)TownHallState.Mobile;
+        }
+
+        /// <summary>Unit type waiting at queue position <paramref name="index"/> (0 = training now), or -1.</summary>
+        public int QueuedRoleAt(int index)
+        {
+            if (index < 0 || index > 9) return -1;
+            return ((QueueCode.Value >> (3 * index)) & 7) - 1;
+        }
 
         private void Awake()
         {
@@ -283,10 +306,12 @@ namespace RTS.Gameplay
         public void ServerOrderRelocate(Vector3 destination, bool instantPlacement)
         {
             if (!IsServer) return;
-            if (IslandTerrainRuntime.Instance != null)
-                destination = IslandTerrainRuntime.Instance.SnapToWalkableNavMesh(destination, 35f);
+            destination = SnapCampDestination(destination);
+            if (AwaitingFirstDeploy.Value) AwaitingFirstDeploy.Value = false;
 
             _relocateTargetPos = destination;
+            _fallbackPath.Clear();
+            _fallbackIdx = 0;
             SyncedDestination.Value = destination;
 
             if (instantPlacement)
@@ -336,13 +361,44 @@ namespace RTS.Gameplay
             }
         }
 
+        // Path used when the NavMeshAgent can't be engaged: corners of a NavMesh path (bridges, fords),
+        // never a straight line through the river.
+        private readonly System.Collections.Generic.List<Vector3> _fallbackPath = new System.Collections.Generic.List<Vector3>();
+        private int _fallbackIdx;
+        private float _fallbackRepath;
+
+        /// <summary>Snaps a clicked camp spot onto the walkable surface right under the cursor (bridge decks included),
+        /// widening the search only when nothing walkable is close.</summary>
+        private static Vector3 SnapCampDestination(Vector3 clicked)
+        {
+            IslandTerrainRuntime terrain = IslandTerrainRuntime.Instance;
+            if (terrain == null) return clicked;
+            Vector3 p = clicked;
+            p.y = terrain.SampleWalkableSurfaceY(clicked);
+            float[] radii = { 3f, 8f, 16f };
+            for (int i = 0; i < radii.Length; i++)
+                if (NavMesh.SamplePosition(p, out NavMeshHit hit, radii[i], NavMesh.AllAreas) && !terrain.IsPositionSubmerged(hit.position))
+                    return hit.position;
+            return terrain.SnapToWalkableNavMesh(clicked, 35f);
+        }
+
+        private void RebuildFallbackPath()
+        {
+            _fallbackPath.Clear();
+            _fallbackIdx = 0;
+            if (!NavMesh.SamplePosition(transform.position, out NavMeshHit a, 25f, NavMesh.AllAreas)) return;
+            if (!NavMesh.SamplePosition(_relocateTargetPos, out NavMeshHit b, 25f, NavMesh.AllAreas)) return;
+            NavMeshPath path = new NavMeshPath();
+            if (!NavMesh.CalculatePath(a.position, b.position, NavMesh.AllAreas, path) || path.status == NavMeshPathStatus.PathInvalid) return;
+            _fallbackPath.AddRange(path.corners);
+        }
+
         private bool TryEngageCaravanNavAgent()
         {
             if (_caravanAgent == null || IslandTerrainRuntime.Instance == null)
                 return false;
 
-            int walkableMask = 1 << 0;
-            if (!NavMesh.SamplePosition(transform.position, out NavMeshHit hit, 6.0f, walkableMask))
+            if (!NavMesh.SamplePosition(transform.position, out NavMeshHit hit, 20.0f, NavMesh.AllAreas))
             {
                 _caravanAgent.enabled = false;
                 return false;
@@ -356,6 +412,7 @@ namespace RTS.Gameplay
                 return false;
             }
 
+            _caravanAgent.areaMask = NavMesh.AllAreas;
             _caravanAgent.stoppingDistance = 2.0f;
             _caravanAgent.angularSpeed = 360f;
             _caravanAgent.acceleration = 20f;
@@ -392,6 +449,7 @@ namespace RTS.Gameplay
                     break;
 
                 case TownHallState.Mobile:
+                    if (AwaitingFirstDeploy.Value) break; // packed caravan waiting for its first camp spot
                     float caravanSpeed = 9.5f * speedMult;
                     if (_caravanAgent != null && !_caravanAgent.enabled && !IsWaterlogged.Value)
                     {
@@ -415,7 +473,27 @@ namespace RTS.Gameplay
                         if (_caravanAgent != null && _caravanAgent.enabled)
                             _caravanAgent.enabled = false;
 
-                        Vector3 next = Vector3.MoveTowards(transform.position, _relocateTargetPos, caravanSpeed * dt);
+                        // Follow the NavMesh route (bridges / fords). Only a waterlogged caravan with no route
+                        // wades straight out; a dry one never cuts through the river.
+                        _fallbackRepath -= dt;
+                        if (_fallbackPath.Count == 0 || _fallbackRepath <= 0f)
+                        {
+                            _fallbackRepath = 3f;
+                            RebuildFallbackPath();
+                        }
+                        Vector3 aim = _relocateTargetPos;
+                        bool haveRoute = _fallbackPath.Count > 0;
+                        if (haveRoute)
+                        {
+                            while (_fallbackIdx < _fallbackPath.Count - 1 &&
+                                   (new Vector2(_fallbackPath[_fallbackIdx].x - transform.position.x, _fallbackPath[_fallbackIdx].z - transform.position.z)).sqrMagnitude < 2.25f)
+                                _fallbackIdx++;
+                            aim = _fallbackPath[Mathf.Min(_fallbackIdx, _fallbackPath.Count - 1)];
+                        }
+                        Vector3 next = Vector3.MoveTowards(transform.position, new Vector3(aim.x, transform.position.y, aim.z), caravanSpeed * dt);
+                        bool intoWater = IslandTerrainRuntime.Instance != null && !IsWaterlogged.Value && IslandTerrainRuntime.Instance.IsPositionSubmerged(next);
+                        if (!haveRoute && intoWater)
+                            next = transform.position; // no dry route yet: wait instead of swimming
                         if (IslandTerrainRuntime.Instance != null)
                             next.y = IslandTerrainRuntime.Instance.SampleWalkableSurfaceY(next);
                         transform.position = next;
@@ -488,6 +566,14 @@ namespace RTS.Gameplay
             if (CraftQueueCount.Value != count) CraftQueueCount.Value = count;
             int role = count > 0 ? (int)_craftQueue.Peek() : -1;
             if (CraftingRole.Value != role) CraftingRole.Value = role;
+            int code = 0, slot = 0;
+            foreach (UnitType queued in _craftQueue)
+            {
+                if (slot >= 9) break;
+                code |= ((int)queued + 1) << (3 * slot);
+                slot++;
+            }
+            if (QueueCode.Value != code) QueueCode.Value = code;
             float prog = count > 0 ? Mathf.Clamp01(1f - _currentCraftTimer / _currentCraftTotal) : 0f;
             // Quantised so we don't flood the network every frame
             if (Mathf.Abs(CraftProgress.Value - prog) >= 0.04f || (prog == 0f && CraftProgress.Value != 0f))

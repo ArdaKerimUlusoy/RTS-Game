@@ -439,7 +439,7 @@ namespace RTS.Gameplay
                 PlayersNet[idx] = p;
                 _skirmishAIs[idx] = new RealtimeSkirmishAI(idx, (AIArchetype)p.Archetype, MatchSeed + idx * 131);
             }
-            ServerNotice($"{who} oyundan düştü — yerine yapay zeka geçti.", true);
+            ServerNotice($"{who} oyundan düştü, yerine yapay zeka geçti.", true);
         }
 
         private void OnClimateStateChanged(NetClimateState prev, NetClimateState next)
@@ -484,7 +484,7 @@ namespace RTS.Gameplay
                 ServerNotice($"{s.Name} lobiye katıldı!", false);
                 return;
             }
-            ServerNotice("Lobi dolu — yeni gelen izleyici olarak bağlandı.", false);
+            ServerNotice("Lobi dolu, yeni gelen izleyici olarak bağlandı.", false);
         }
 
         /// <summary>Slot / team this machine controls, or -1 for spectators and before the match starts.</summary>
@@ -628,14 +628,17 @@ namespace RTS.Gameplay
                 {
                     GameObject thGo = Instantiate(TownHallPrefab, basePos, Quaternion.identity);
                     thGo.GetComponent<NetworkObject>().Spawn(true);
-                    thGo.GetComponent<NetworkBuilding>().ServerInitialize(pid, BuildingType.TownHall, basePos);
+                    NetworkBuilding th = thGo.GetComponent<NetworkBuilding>();
+                    th.ServerInitialize(pid, BuildingType.TownHall, basePos);
+                    // Every clan starts as one packed caravan. Players pick their camp spot themselves;
+                    // the AI settles where it stands and moves later with its own scouting logic.
+                    th.ServerStartAsCaravan();
+                    bool isAI = pid < PlayersNet.Count && PlayersNet[pid].IsAI;
+                    if (isAI) th.ServerOrderRelocate(basePos, instantPlacement: false);
                 }
 
-                // Starting Squad: 1 Fast Scout Rider (with Radar Ring & Pennant!) + 2 Kalkanli + 1 Okcu
+                // Starting force: one scout. Soldiers are trained once the camp stands.
                 ServerSpawnUnit(pid, UnitType.Raider, basePos + new Vector3(0f, 0f, 5.2f), isScout: true);
-                ServerSpawnUnit(pid, UnitType.Vanguard, basePos + new Vector3(3.5f, 0f, 2f));
-                ServerSpawnUnit(pid, UnitType.Vanguard, basePos + new Vector3(3.5f, 0f, -2f));
-                ServerSpawnUnit(pid, UnitType.Ranger, basePos + new Vector3(-3.0f, 0f, 2f));
             }
         }
 
@@ -874,7 +877,7 @@ namespace RTS.Gameplay
                 string evName = st == SubEventType.MuffaloMigration ? "Muffalo Sürüsü"
                               : st == SubEventType.FrozenCaravan ? "Donmuş Kervan"
                               : "Sürüklenen Kütükler";
-                PlayerActionFeedbackRpc(soleTeam, $"{evName} toplanıyor — birliğini halkanın içinde tut!", false);
+                PlayerActionFeedbackRpc(soleTeam, $"{evName} toplanıyor, birliğini halkanın içinde tut!", false);
             }
 
             float extract = Mathf.Min(actor.RemainingValue.Value, 15f * dt);
@@ -967,7 +970,7 @@ namespace RTS.Gameplay
                 if (hasDeployedTH)
                 {
                     float scav = isUnderdog ? 1.35f : 1.0f;
-                    ps.Food += 1.6f * scav * dt;
+                    ps.Food += 2.1f * scav * dt;
                     ps.Timber += 1.5f * scav * dt;
                     ps.GoldCoal += 1.35f * scav * dt;
                 }
@@ -1011,7 +1014,7 @@ namespace RTS.Gameplay
                               : Config.Bracket3Multiplier;
 
                 float winterMult = CurrentPhase == ClimatePhase.WinterFreeze
-                    ? (hearthCount > 0 || ps.GoldCoal > 60f ? 1.15f : 1.50f)
+                    ? (hearthCount > 0 || ps.GoldCoal > 60f ? 1.15f : 1.30f)
                     : 1.0f;
 
                 float relief = ps.UpkeepReliefTimer > 0f ? 0.55f : 1.0f;
@@ -1507,7 +1510,7 @@ namespace RTS.Gameplay
             }
             if (ServerTryQueueUnit(teamId, uType) && CurrentPhase == ClimatePhase.ScoutSetup)
             {
-                PlayerActionFeedbackRpc(teamId, "Asker sıraya alındı — 00 Keşif bitince üretim başlar!", false);
+                PlayerActionFeedbackRpc(teamId, "Asker sıraya alındı, 00 Keşif bitince üretim başlar!", false);
             }
         }
 
@@ -1759,7 +1762,7 @@ namespace RTS.Gameplay
 
                     ServerAnnounce(MatchEventKind.CampRelocating, teamId, 0, destination);
                 }
-                else
+                else if (!hall.AwaitingFirstDeploy.Value)
                 {
                     Vector2 destDelta = new Vector2(hall.SyncedDestination.Value.x - destination.x, hall.SyncedDestination.Value.z - destination.z);
                     if (destDelta.sqrMagnitude < 7.5f * 7.5f)

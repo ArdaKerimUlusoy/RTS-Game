@@ -247,7 +247,7 @@ namespace RTS.Gameplay
                         vfx.SpawnRing(pos, 10f, 0.8f, new Color(1f, 0.9f, 0.6f, 0.9f));
                         vfx.SpawnDustBurst(pos, 3f, 10);
                     }
-                    Push($"bb_{team}_{arg}", $"{TeamTag(team)} <color=#FFC850>■</color> {bName} kurdu{why}");
+                    Push($"bb_{team}_{arg}", $"{TeamTag(team)} {bName} kurdu{why}");
                     break;
                 }
 
@@ -260,7 +260,7 @@ namespace RTS.Gameplay
                         vfx.SpawnRing(pos, 9f, 0.7f, ResColor(r));
                         vfx.SpawnDustBurst(pos, 2.5f, 7);
                     }
-                    Push($"ob_{team}_{arg}", $"{TeamTag(team)} <color=#{Hex(ResColor(r))}>■ Kaynak Kampı</color> kurdu → {ResName(r)} geliri");
+                    Push($"ob_{team}_{arg}", $"{TeamTag(team)} <color=#{Hex(ResColor(r))}>Kaynak Kampı</color> kurdu, {ResName(r)} geliri");
                     break;
                 }
 
@@ -274,8 +274,8 @@ namespace RTS.Gameplay
                         vfx.SpawnRing(pos, 14f, 0.9f, new Color(teamCol.r, teamCol.g, teamCol.b, 0.95f));
                     }
                     string line = prevOwner >= 0
-                        ? $"{TeamTag(team)} <color=#FF8A5C>▲</color> {TeamTag(prevOwner)}'in {ResName(r)} bölgesini aldı!"
-                        : $"{TeamTag(team)} <color=#8FD3FF>▲</color> {ResName(r)} bölgesini ele geçirdi";
+                        ? $"{TeamTag(team)} {TeamTag(prevOwner)}'in {ResName(r)} bölgesini aldı!"
+                        : $"{TeamTag(team)} {ResName(r)} bölgesini ele geçirdi";
                     Push($"nc_{team}_{arg}", line);
                     break;
                 }
@@ -286,7 +286,7 @@ namespace RTS.Gameplay
                         vfx.SpawnFloatingText(pos + Vector3.up * 9f, "GELİŞTİRME!", new Color(0.75f, 0.6f, 1f), 1.6f, 2.4f, true);
                         vfx.SpawnSparkle(pos + Vector3.up * 3f, new Color(0.75f, 0.6f, 1f), 16);
                     }
-                    Push($"up_{team}_{arg}", $"{TeamTag(team)} <color=#C3A6FF>• {UpgradeName(arg)}</color>");
+                    Push($"up_{team}_{arg}", $"{TeamTag(team)} <color=#C3A6FF>{UpgradeName(arg)}</color>");
                     break;
 
                 case MatchEventKind.CampRelocating:
@@ -295,7 +295,7 @@ namespace RTS.Gameplay
                         vfx.SpawnRing(pos, 12f, 1.2f, new Color(1f, 0.9f, 0.45f, 0.9f));
                         vfx.SpawnFloatingText(pos + Vector3.up * 5f, "YENİ KAMP YERİ", new Color(1f, 0.9f, 0.45f), 1.2f, 2.2f, true);
                     }
-                    Push($"rl_{team}", $"{TeamTag(team)} <color=#FFE27A>►</color> Ana Kamp kervanla göç ediyor");
+                    Push($"rl_{team}", $"{TeamTag(team)} Ana Kamp kervanla göç ediyor");
                     break;
 
                 case MatchEventKind.OutpostsSalvaged:
@@ -303,7 +303,7 @@ namespace RTS.Gameplay
                     break;
 
                 case MatchEventKind.TeamEliminated:
-                    Push($"el_{team}", $"{TeamTag(team)} <color=#FF5A3C><b>ELENDİ — Ana Kampı yıkıldı</b></color>");
+                    Push($"el_{team}", $"{TeamTag(team)} <color=#FF5A3C><b>ELENDİ, Ana Kampı yıkıldı</b></color>");
                     ShowBanner($"<color=#{Hex(Color.Lerp(teamCol, Color.white, 0.2f))}>T{team + 1}</color> ELENDİ!",
                                "Ana Kampı yıkıldı; kalan birimleri ve binaları dağıldı. Son ayakta kalan takım adayı kazanır.",
                                new Color(0.35f, 0.08f, 0.06f, 0.95f));
@@ -314,7 +314,7 @@ namespace RTS.Gameplay
                     break;
 
                 case MatchEventKind.SubEventHarvest:
-                    Push($"se_{team}_{arg}", $"{TeamTag(team)} <color=#FFD36A>•</color> {SubEventName(arg)} topluyor (bonus kaynak)");
+                    Push($"se_{team}_{arg}", $"{TeamTag(team)} {SubEventName(arg)} topluyor (bonus kaynak)");
                     break;
             }
         }
@@ -342,10 +342,14 @@ namespace RTS.Gameplay
         private void OnArmyObjective(int team, AIActionIntent intent, Vector3 pos)
         {
             if (team < 0 || team > 3) return;
+            // Players must not see where enemy armies are heading (fog of war); spectators still do.
+            RTSMatchManager mm = RTSMatchManager.Instance;
+            int me = mm != null ? mm.GetLocalPlayerTeamId() : -1;
+            if (me >= 0 && MatchLaunchConfig.Mode != LaunchMode.WatchAI && team != me && !TeamRelations.AreAllies(team, me)) return;
             string why = ObjectiveTr(intent, out bool show);
             if (!show) { _objTime[team] = -99f; return; }
 
-            Push($"obj_{team}", $"{TeamTag(team)} ordusu <color=#FFE27A>→</color> {why} gidiyor");
+            Push($"obj_{team}", $"{TeamTag(team)} ordusu {why} gidiyor");
             _objPos[team] = pos;
             _objTime[team] = Time.time;
 
@@ -369,7 +373,7 @@ namespace RTS.Gameplay
                 wb.MaxVisibleDistance = 100000f;
                 _objLabels[team] = tm;
             }
-            _objLabels[team].text = $"▼ T{team + 1} HEDEFİ\n<size=44>{why}</size>";
+            _objLabels[team].text = $"T{team + 1} HEDEFİ\n<size=44>{why}</size>";
 
             Color tc = RTSTeamColors.GetColor(team);
             if (BattleVFX.Instance != null)
@@ -440,17 +444,17 @@ namespace RTS.Gameplay
             {
                 case ClimatePhase.ScoutSetup:
                     title = "KEŞİF VE KURULUM";
-                    body = "Savaş yok. Keşifçiler adayı tarıyor, her takım Ana Kampını en iyi yere taşıyor.\nKıyı = erken zenginlik ama sel riski  ·  Yüksek plato = güvenli ama kışın izole.";
+                    body = "Savaş yok. Keşifçiler adayı tarıyor, her takım Ana Kampını en iyi yere taşıyor.\nKıyı = erken zenginlik ama sel riski, Yüksek plato = güvenli ama kışın izole.";
                     bg = new Color(0.1f, 0.24f, 0.34f, 0.95f);
                     break;
                 case ClimatePhase.Drought:
                     title = "KRİZ 1: KURAKLIK";
-                    body = "Nehir yatağı kurudu → haritayı kesen hızlı bir kestirme açıldı.\nÜslerdeki tarlalar %25'e düştü, ortadaki <b>VAHALAR 2x Erzak</b> veriyor. Tepedeki Okçular kuru nehre pusu kurar.";
+                    body = "Nehir yatağı kurudu, haritayı kesen hızlı bir kestirme açıldı.\nÜslerdeki tarlalar %25'e düştü, ortadaki <b>VAHALAR 2x Erzak</b> veriyor. Tepedeki Okçular kuru nehre pusu kurar.";
                     bg = new Color(0.42f, 0.24f, 0.08f, 0.95f);
                     break;
                 case ClimatePhase.WinterFreeze:
                     title = "KRİZ 2: KIŞ VE DON";
-                    body = "Dağ geçitleri çığla kapandı, göller dondu → üslerin arkasına yeni baskın yolları.\nÜretim yarıya düştü (Ocak yakını hariç). <b>KÖMÜR noktaları 2x</b> — savaş donmuş gölde.";
+                    body = "Dağ geçitleri çığla kapandı, göller dondu, üslerin arkasına yeni baskın yolları.\nÜretim yarıya düştü (Ocak yakını hariç). <b>KÖMÜR noktaları 2x</b>, savaş donmuş gölde.";
                     bg = new Color(0.1f, 0.26f, 0.42f, 0.95f);
                     break;
                 case ClimatePhase.Flood:
@@ -459,7 +463,7 @@ namespace RTS.Gameplay
                     bg = new Color(0.06f, 0.16f, 0.38f, 0.95f);
                     break;
                 case ClimatePhase.FloodRetreat2x:
-                    title = "SEL ÇEKİLDİ — VADİLER 2x";
+                    title = "SEL ÇEKİLDİ, VADİLER 2x";
                     body = "Su çekildi: kıyı vadileri kısa süreliğine <b>İKİ KAT</b> verimli.\nVadiye ilk inen takım çok kazanır ama pusuya açık kalır.";
                     bg = new Color(0.1f, 0.34f, 0.16f, 0.95f);
                     break;
@@ -484,7 +488,7 @@ namespace RTS.Gameplay
                 _lastPhase = phase;
                 PhaseText((ClimatePhase)phase, out string t, out string b, out Color bg);
                 ShowBanner(t, b, bg);
-                Push($"ph_{phase}", $"<color=#FFC850>◆ Mevsim değişti:</color> {t}");
+                Push($"ph_{phase}", $"<color=#FFC850>Mevsim değişti:</color> {t}");
             }
 
         }
@@ -660,6 +664,7 @@ namespace RTS.Gameplay
                 if (b == null || !b.IsSpawned) continue;
                 if (b.BType != BuildingType.TownHall && b.BType != BuildingType.WarCamp) continue;
                 if (b.CraftQueueCount.Value <= 0 || b.CraftingRole.Value < 0 || b.CurrentTHState != TownHallState.Deployed) continue;
+                if (FogOfWar.IsHidden(b)) continue;
 
                 StatusLabel l = GetLabel(b);
                 string uName = BattleFeedUI.UnitName(b.CraftingRole.Value, false);
@@ -671,28 +676,7 @@ namespace RTS.Gameplay
                     $"Yetiştiriliyor: {uName}\n<color=#9BE38A>{Bar(b.CraftProgress.Value, 12)}</color>{extra}", tc, 1f);
             }
 
-            // Capture progress above nodes being taken
-            for (int i = 0; i < NetworkResourceNode.AllNodes.Count; i++)
-            {
-                NetworkResourceNode n = NetworkResourceNode.AllNodes[i];
-                if (n == null || !n.IsSpawned) continue;
-                float prog = n.CaptureProgress.Value;
-                if (!_lastCaptureValue.TryGetValue(n, out float last) || Mathf.Abs(last - prog) > 0.01f)
-                {
-                    _lastCaptureValue[n] = prog;
-                    _lastCaptureChange[n] = now;
-                }
-                bool active = prog > 0.5f && n.CapturingPlayerId.Value >= 0 &&
-                              _lastCaptureChange.TryGetValue(n, out float changed) && now - changed < 1.2f;
-                if (!active) continue;
-
-                int team = n.CapturingPlayerId.Value;
-                StatusLabel l = GetLabel(n);
-                Color tc = Color.Lerp(RTSTeamColors.GetColor(team), Color.white, 0.3f);
-                string verb = n.OwnerPlayerId.Value >= 0 ? "ALINIYOR" : "ELE GEÇİRİLİYOR";
-                PlaceLabel(l, n.transform.position + Vector3.up * 6.2f,
-                    $"T{team + 1} {verb} %{Mathf.RoundToInt(prog)}\n<color=#8FD3FF>{Bar(prog / 100f, 12)}</color>", tc, 0.95f);
-            }
+            // (capture progress is drawn as proper screen-space bars by GameplayAlertsUI)
 
             // Recycle unused
             _staleKeys.Clear();
