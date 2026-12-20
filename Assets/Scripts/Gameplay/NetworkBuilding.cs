@@ -96,6 +96,12 @@ namespace RTS.Gameplay
             NomadState.OnValueChanged += OnNomadStateChanged;
             IsWaterlogged.OnValueChanged += (_, __) => RefreshOverheadLabel();
             Health.OnValueChanged += OnHealthChanged;
+            // Clients never run the server-side build tick, so refresh the "(İNŞA %..)" label when the synced progress moves
+            BuildProgress.OnValueChanged += (prev, next) =>
+            {
+                if (IsServer) return;
+                if (next >= 1f || Mathf.FloorToInt(prev * 100f) != Mathf.FloorToInt(next * 100f)) RefreshOverheadLabel();
+            };
 
             RefreshTeamColors();
             ApplyInitialModeVisuals();
