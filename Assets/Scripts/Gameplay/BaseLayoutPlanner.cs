@@ -1,4 +1,6 @@
+using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.AI;
 using RTS.Simulation;
 
 namespace RTS.Gameplay
@@ -115,6 +117,152 @@ namespace RTS.Gameplay
                 if (d.sqrMagnitude < (myFoot + 7f) * (myFoot + 7f)) return false;
             }
             return true;
+        }
+
+        // Real overlap distance between two buildings (Footprint() is the generous AI layout radius incl. labels).
+        private const float FootScale = 0.85f;
+        private const float FootGap = 0.6f;
+        public static float BodyRadius(BuildingType t) => Footprint(t) * FootScale;
+
+        /// <summary>
+        /// Positions for buildings moving to <paramref name="destination"/> (a migrating camp's Yurts / War Camps, or one
+        /// building moved on its own). Nothing overlaps: every building keeps its full body radius from all other
+        /// buildings in <paramref name="obstaclePos"/>. Where the normal ring layout does not fit (bridge deck, narrow
+        /// plateau), buildings are queued BACKWARDS along the NavMesh route they arrive on (toward
+        /// <paramref name="comeFrom"/>): first on the same deck, then on the road behind it — never dropped under the bridge.
+        /// </summary>
+        public static List<Vector3> PlaceAlongNavMesh(List<BuildingType> types, Vector3 destination, Vector3 comeFrom,
+                                                      List<Vector3> obstaclePos, List<float> obstacleRad, bool tryRing)
+        {
+            int total = types.Count;
+            List<Vector3> slots = new List<Vector3>(total);
+            if (total == 0) return slots;
+
+            List<Vector3> takenPos = new List<Vector3>(obstaclePos);
+            List<float> takenRad = new List<float>(obstacleRad);
+            float levelY = destination.y;
+
+            Vector3 fwd = destination - comeFrom; fwd.y = 0f;
+            if (fwd.sqrMagnitude < 1f) { fwd = -destination; fwd.y = 0f; }
+            if (fwd.sqrMagnitude < 0.01f) fwd = Vector3.forward;
+            fwd.Normalize();
+            Vector3 right = new Vector3(fwd.z, 0f, -fwd.x);
+
+            bool[] done = new bool[total];
+            for (int i = 0; i < total; i++) slots.Add(destination);
+
+            // 1) Classic ring around the camp, only where the whole building stands on the clicked level
+            if (tryRing)
+            {
+                for (int i = 0; i < total; i++)
+                {
+                    float r = BodyRadius(types[i]);
+                    Vector3 cand = destination + MigrationOffset(i, total, destination);
+                    if (LevelPlacement.TrySampleOnLevel(cand, levelY, out Vector3 q) &&
+                        LevelPlacement.FootprintFits(q, right, fwd, Mathf.Min(r, 2.2f), levelY) &&
+                        IsClear(q, r, takenPos, takenRad))
+                    {
+                        slots[i] = q; done[i] = true;
+                        takenPos.Add(q); takenRad.Add(r);
+                    }
+                }
+            }
+
+            // 2) Everything else queues up behind, following the NavMesh route (bridge deck first, then the road)
+            List<Vector3> spine = BuildSpine(destination, comeFrom, fwd, 170f);
+            for (int i = 0; i < total; i++)
+            {
+                if (done[i]) continue;
+                float r = BodyRadius(types[i]);
+                float w = 2f * r + FootGap;
+                bool found = false;
+                for (int s = 0; s < spine.Count && !found; s++)
+                {
+                    Vector3 p = spine[s];
+                    Vector3 along = s + 1 < spine.Count ? spine[s + 1] - p : p - spine[Mathf.Max(0, s - 1)];
+                    along.y = 0f;
+                    Vector3 side = along.sqrMagnitude > 0.001f ? new Vector3(along.z, 0f, -along.x).normalized : right;
+                    float[] lat = { 0f, w, -w, 2f * w, -2f * w };
+                    for (int k = 0; k < lat.Length && !found; k++)
+                    {
+                        Vector3 cand = p + side * lat[k];
+                        Vector3 q = p;
+                        if (k > 0)
+                        {
+                            if (!LevelPlacement.TrySampleConnected(p, cand, p.y, out q)) continue;
+                        }
+                        if (!IsClear(q, r, takenPos, takenRad)) continue;
+                        slots[i] = q; found = true;
+                        takenPos.Add(q); takenRad.Add(r);
+                    }
+                }
+                if (!found && spine.Count > 0)
+                {
+                    // Route exhausted (very long camp): park at the far end of the route, still on the NavMesh.
+                    slots[i] = spine[spine.Count - 1];
+                    takenPos.Add(slots[i]); takenRad.Add(r);
+                }
+            }
+            return slots;
+        }
+
+        private static bool IsClear(Vector3 p, float r, List<Vector3> pos, List<float> rad)
+        {
+            for (int i = 0; i < pos.Count; i++)
+            {
+                float need = r + rad[i] + FootGap;
+                float dx = pos[i].x - p.x, dz = pos[i].z - p.z;
+                if (dx * dx + dz * dz < need * need) return false;
+            }
+            return true;
+        }
+
+        /// <summary>Points every metre along the NavMesh route destination -> comeFrom (or straight back along the level
+        /// when there is no usable route).</summary>
+        private static List<Vector3> BuildSpine(Vector3 destination, Vector3 comeFrom, Vector3 fwd, float maxLen)
+        {
+            List<Vector3> pts = new List<Vector3>();
+            Vector3 start = destination;
+            if (NavMesh.SamplePosition(destination, out NavMeshHit sh, 3f, NavMesh.AllAreas)) start = sh.position;
+
+            List<Vector3> corners = null;
+            if ((comeFrom - destination).sqrMagnitude > 8f * 8f &&
+                NavMesh.SamplePosition(comeFrom, out NavMeshHit eh, 8f, NavMesh.AllAreas))
+            {
+                NavMeshPath path = new NavMeshPath();
+                if (NavMesh.CalculatePath(start, eh.position, NavMesh.AllAreas, path) &&
+                    path.status != NavMeshPathStatus.PathInvalid && path.corners.Length >= 2)
+                    corners = new List<Vector3>(path.corners);
+            }
+
+            if (corners != null)
+            {
+                float len = 0f;
+                pts.Add(corners[0]);
+                for (int c = 1; c < corners.Count && len < maxLen; c++)
+                {
+                    Vector3 a = corners[c - 1], b = corners[c];
+                    float seg = Vector3.Distance(a, b);
+                    for (float d = 1f; d <= seg && len < maxLen; d += 1f, len += 1f)
+                        pts.Add(Vector3.Lerp(a, b, d / seg));
+                }
+            }
+
+            // Too short (camp moved only a little / route ended): continue straight backwards while the NavMesh allows
+            Vector3 last = pts.Count > 0 ? pts[pts.Count - 1] : start;
+            if (pts.Count == 0) pts.Add(start);
+            Vector3 back = corners != null && pts.Count >= 2 ? (pts[pts.Count - 1] - pts[pts.Count - 2]) : -fwd;
+            back.y = 0f;
+            back = back.sqrMagnitude > 0.0001f ? back.normalized : -fwd;
+            for (int k = 1; pts.Count < maxLen + 1 && k <= 80; k++)
+            {
+                Vector3 cand = last + back * k;
+                if (!NavMesh.SamplePosition(new Vector3(cand.x, pts[pts.Count - 1].y, cand.z), out NavMeshHit h, 1.6f, NavMesh.AllAreas)) break;
+                if (Mathf.Abs(h.position.y - pts[pts.Count - 1].y) > LevelPlacement.DefaultMaxStep) break;
+                if (NavMesh.Raycast(pts[pts.Count - 1], h.position, out NavMeshHit _, NavMesh.AllAreas)) break;
+                pts.Add(h.position);
+            }
+            return pts;
         }
 
         /// <summary>

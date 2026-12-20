@@ -51,8 +51,11 @@ namespace RTS.Gameplay
                 else raiders.Add(u);
             }
 
-            PlaceRank(vanguards, destination + forward * 2.0f, right, forward, spacing: 2.1f, maxPerRow: 7);
-            PlaceRank(rangers, destination - forward * 2.6f, right, forward, spacing: 2.2f, maxPerRow: 7);
+            // Desired classic formation (front rank, archers behind, raider wings)...
+            List<NetworkUnit> order = new List<NetworkUnit>();
+            List<Vector3> slots = new List<Vector3>();
+            PlaceRank(vanguards, destination + forward * 2.0f, right, forward, spacing: 2.1f, maxPerRow: 7, order, slots);
+            PlaceRank(rangers, destination - forward * 2.6f, right, forward, spacing: 2.2f, maxPerRow: 7, order, slots);
 
             float halfWidth = Mathf.Max(5.0f, Mathf.Min(7, Mathf.Max(vanguards.Count, rangers.Count)) * 1.15f + 2.8f);
             for (int i = 0; i < raiders.Count; i++)
@@ -63,8 +66,42 @@ namespace RTS.Gameplay
                 Vector3 slot = destination
                              + right * (sideSign * (halfWidth + (wingIdx % 2) * 2.0f))
                              - forward * ((wingIdx / 2) * 2.2f);
-                raiders[i].ServerOrderMove(slot, forward);
+                order.Add(raiders[i]);
+                slots.Add(slot);
             }
+
+            // ...but every slot must stay on the clicked level (bridge deck, plateau). Slots that would fall off
+            // the edge are moved to new rows growing BACKWARDS along the NavMesh on the same level.
+            KeepSlotsOnLevel(slots, destination, forward, spacing: 2.1f, rowSpacing: 2.3f, maxPerRow: 7);
+
+            for (int i = 0; i < order.Count; i++)
+                order[i].ServerOrderMove(slots[i], forward);
+        }
+
+        /// <summary>Replaces every slot that is not on the destination's level with a same-level slot behind the group.</summary>
+        public static void KeepSlotsOnLevel(List<Vector3> slots, Vector3 destination, Vector3 forward,
+                                            float spacing, float rowSpacing, int maxPerRow)
+        {
+            if (slots == null || slots.Count == 0) return;
+            float levelY = destination.y;
+            List<Vector3> valid = new List<Vector3>(slots.Count);
+            List<int> bad = new List<int>();
+            for (int i = 0; i < slots.Count; i++)
+            {
+                if (LevelPlacement.TrySampleOnLevel(slots[i], levelY, out Vector3 snapped))
+                {
+                    slots[i] = snapped;
+                    valid.Add(snapped);
+                }
+                else bad.Add(i);
+            }
+            if (bad.Count == 0) return;
+
+            List<Vector3> extra = LevelPlacement.BuildSlots(destination, forward, bad.Count, spacing, rowSpacing, maxPerRow,
+                                                            firstRow: 0, footprintHalf: 0f, occupied: valid,
+                                                            minSeparation: spacing * 0.85f);
+            for (int i = 0; i < bad.Count; i++)
+                slots[bad[i]] = extra[i];
         }
 
         /// <summary>
@@ -118,7 +155,8 @@ namespace RTS.Gameplay
             }
         }
 
-        private static void PlaceRank(List<NetworkUnit> group, Vector3 rankCenter, Vector3 right, Vector3 forward, float spacing, int maxPerRow)
+        private static void PlaceRank(List<NetworkUnit> group, Vector3 rankCenter, Vector3 right, Vector3 forward, float spacing, int maxPerRow,
+                                      List<NetworkUnit> order, List<Vector3> slots)
         {
             for (int i = 0; i < group.Count; i++)
             {
@@ -127,7 +165,8 @@ namespace RTS.Gameplay
                 int countInThisRow = Mathf.Min(maxPerRow, group.Count - row * maxPerRow);
                 float lateralOffset = (col - (countInThisRow - 1) * 0.5f) * spacing;
                 Vector3 slot = rankCenter + right * lateralOffset - forward * (row * 2.3f);
-                group[i].ServerOrderMove(slot, forward);
+                order.Add(group[i]);
+                slots.Add(slot);
             }
         }
     }
@@ -169,6 +208,8 @@ namespace RTS.Gameplay
         private Vector3 _moveDestination;
         private Vector3 _desiredFacing = Vector3.forward;
         private bool _hasMoveOrder;
+        private bool _playerMoveOrder;   // explicit right-click move: no auto-target until arrival
+        private float _playerMoveUntil;  // safety: never ignore enemies longer than this (unreachable target)
         private float _attackCooldown;
         private bool _isLocallySelected;
 
@@ -375,12 +416,27 @@ namespace RTS.Gameplay
             if (facing.sqrMagnitude > 0.01f)
                 _desiredFacing = facing.normalized;
             _hasMoveOrder = true;
+            _playerMoveOrder = false;
+
+            // A unit whose agent dropped off the NavMesh (knocked off a ledge, flood, bad spawn) used to ignore
+            // every move order forever: put it back on the NavMesh first.
+            if (_agent != null && !IsFloodMired.Value && (!_agent.enabled || !_agent.isOnNavMesh))
+                EnableAgentOnNavMesh(transform.position);
 
             if (_agent != null && _agent.enabled && _agent.isOnNavMesh)
             {
                 _agent.isStopped = false;
                 _agent.SetDestination(_moveDestination);
             }
+        }
+
+        /// <summary>Called after a player's right-click move: the unit walks to its slot and only then
+        /// starts auto-attacking again (explicit focus-fire orders still work).</summary>
+        public void ServerMarkPlayerMoveOrder()
+        {
+            if (!IsServer || !_hasMoveOrder) return;
+            _playerMoveOrder = true;
+            _playerMoveUntil = Time.time + 30f;
         }
 
         public void ServerOnSeasonalNavMeshUpdated()
@@ -552,12 +608,13 @@ namespace RTS.Gameplay
                     _forcedTargetBuilding = null;
 
                 bool hasForced = _forcedTargetUnit != null || _forcedTargetBuilding != null;
+                bool autoTarget = !hasForced && !(_playerMoveOrder && _hasMoveOrder && Time.time < _playerMoveUntil);
                 NetworkUnit targetUnit = _forcedTargetUnit != null
                     ? _forcedTargetUnit
-                    : (hasForced ? null : FindBestUnitTarget(baseRange + (IsScout.Value ? 2.5f : 8.5f)));
+                    : (autoTarget ? FindBestUnitTarget(baseRange + (IsScout.Value ? 2.5f : 8.5f)) : null);
                 NetworkBuilding targetBuilding = _forcedTargetBuilding != null
                     ? _forcedTargetBuilding
-                    : (targetUnit == null && !hasForced ? FindBestBuildingTarget(baseRange + 7.5f) : null);
+                    : (targetUnit == null && autoTarget ? FindBestBuildingTarget(baseRange + 7.5f) : null);
 
                 if (targetUnit != null)
                 {
@@ -639,6 +696,7 @@ namespace RTS.Gameplay
                     if (!_agent.pathPending && _agent.remainingDistance <= _agent.stoppingDistance + 0.4f)
                     {
                         _hasMoveOrder = false;
+                        _playerMoveOrder = false;
                         SyncedIsMoving.Value = false;
                         _agent.isStopped = true;
                         FaceDirection(_desiredFacing, dt);

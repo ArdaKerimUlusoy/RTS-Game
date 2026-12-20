@@ -1470,6 +1470,11 @@ namespace RTS.Gameplay
                 InfantryFormationHelper.AssignNodeCaptureTargets(selected, nodePos);
             else
                 InfantryFormationHelper.AssignFormationTargets(selected, destination);
+
+            // A player's right-click is an explicit move: units must actually go there instead of
+            // staying locked in auto-combat with whatever enemy happens to be in range.
+            for (int i = 0; i < selected.Count; i++)
+                selected[i].ServerMarkPlayerMoveOrder();
         }
 
         [Rpc(SendTo.Server, RequireOwnership = false)]
@@ -1770,34 +1775,43 @@ namespace RTS.Gameplay
                 }
             }
 
-            int followerTotal = 0;
-            for (int i = 0; i < NetworkBuilding.AllBuildings.Count; i++)
-            {
-                NetworkBuilding fb = NetworkBuilding.AllBuildings[i];
-                if (fb != null && fb.IsSpawned && fb.OwnerTeamId.Value == teamId &&
-                    (fb.BType == BuildingType.NomadYurt || fb.BType == BuildingType.WarCamp))
-                    followerTotal++;
-            }
-
-            int packIndex = 0;
+            // Moving set = this team's Ana Kamp + Çadırlar + Savaş Kampları. Everything else is an obstacle.
+            NetworkBuilding movingHall = null;
+            List<NetworkBuilding> followers = new List<NetworkBuilding>();
+            List<BuildingType> followerTypes = new List<BuildingType>();
+            List<Vector3> obstaclePos = new List<Vector3>();
+            List<float> obstacleRad = new List<float>();
             for (int i = 0; i < NetworkBuilding.AllBuildings.Count; i++)
             {
                 NetworkBuilding b = NetworkBuilding.AllBuildings[i];
-                if (b == null || !b.IsSpawned || b.OwnerTeamId.Value != teamId) continue;
-
-                // Town Hall, Nomad Yurts & War Camps pack up with shrink/pop tweens and roll as a Caravan!
-                if (b.BType == BuildingType.TownHall || b.BType == BuildingType.NomadYurt || b.BType == BuildingType.WarCamp)
+                if (b == null || !b.IsSpawned) continue;
+                bool mine = b.OwnerTeamId.Value == teamId;
+                if (mine && b.BType == BuildingType.TownHall) { movingHall = b; continue; }
+                if (mine && (b.BType == BuildingType.NomadYurt || b.BType == BuildingType.WarCamp))
                 {
-                    Vector3 offset = Vector3.zero;
-                    if (b.BType != BuildingType.TownHall)
-                    {
-                        // Spread followers on rings around the new camp (old 6.5 m circle piled them on top of each other)
-                        offset = BaseLayoutPlanner.MigrationOffset(packIndex, followerTotal, destination);
-                        packIndex++;
-                    }
-                    b.ServerOrderRelocate(destination + offset, instantPlacement: false);
+                    followers.Add(b);
+                    followerTypes.Add(b.BType);
+                    continue;
                 }
+                obstaclePos.Add(b.BType == BuildingType.TownHall || b.BType == BuildingType.NomadYurt || b.BType == BuildingType.WarCamp
+                                ? b.SyncedDestination.Value : b.transform.position);
+                obstacleRad.Add(BaseLayoutPlanner.BodyRadius(b.BType));
             }
+            // The Ana Kamp itself stands on the clicked spot
+            obstaclePos.Add(destination);
+            obstacleRad.Add(BaseLayoutPlanner.BodyRadius(BuildingType.TownHall));
+
+            // Followers: ring layout where it fits on the clicked level; otherwise they queue backwards along the
+            // NavMesh route the caravan arrives on (bridge deck first, then the road behind) — never overlapping,
+            // never dropped under the bridge.
+            Vector3 comeFrom = hall != null ? hall.transform.position : destination - Vector3.forward * 10f;
+            List<Vector3> followerSlots = BaseLayoutPlanner.PlaceAlongNavMesh(followerTypes, destination, comeFrom,
+                                                                              obstaclePos, obstacleRad, tryRing: true);
+
+            if (movingHall != null)
+                movingHall.ServerOrderRelocate(destination, instantPlacement: false);
+            for (int i = 0; i < followers.Count; i++)
+                followers[i].ServerOrderRelocate(followerSlots[i], instantPlacement: false);
 
             if (CurrentPhase == ClimatePhase.ScoutSetup)
             {

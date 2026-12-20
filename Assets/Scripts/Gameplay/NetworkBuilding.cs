@@ -547,6 +547,12 @@ namespace RTS.Gameplay
                 {
                     Vector2 jitter = Random.insideUnitCircle.normalized * 6.5f;
                     Vector3 spawnPos = transform.position + new Vector3(jitter.x, 0f, jitter.y);
+                    // Camp on a bridge deck / narrow plateau: spawn on the same level, never on the ground below.
+                    if (LevelPlacement.TrySampleOnLevel(spawnPos, transform.position.y, out Vector3 onLevel))
+                        spawnPos = onLevel;
+                    else
+                        spawnPos = LevelPlacement.BuildSlots(transform.position, -new Vector3(jitter.x, 0f, jitter.y), 1,
+                                                             2.2f, 4.5f, 3, firstRow: 1, minSeparation: 0.5f)[0];
                     NetworkUnit fresh = RTSMatchManager.Instance.ServerSpawnUnit(OwnerTeamId.Value, done, spawnPos);
                     RTSMatchManager.Instance.ServerAnnounce(MatchEventKind.UnitTrained, OwnerTeamId.Value, (int)done,
                         fresh != null ? fresh.transform.position : spawnPos);
