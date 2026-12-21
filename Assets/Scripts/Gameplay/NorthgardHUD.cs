@@ -148,7 +148,7 @@ namespace RTS.Gameplay
 
         // pause menu
         private GameObject _pauseRoot;
-        private Text _pauseTitle, _pauseHint, _pauseVectorsLabel;
+        private Text _pauseTitle, _pauseHint, _pauseVectorsLabel, _pauseCrisisWarnLabel;
         private GameObject _helpPage;
         private Button _pauseMenuBtn, _pauseQuitBtn;
         private int _confirmAction; // 0 none, 1 = main menu armed, 2 = quit armed
@@ -254,9 +254,21 @@ namespace RTS.Gameplay
             }
         }
 
-        /// <summary>Season / elimination announcement: drops down from the top bar's centre tab.</summary>
+        /// <summary>Event announcement (e.g. elimination): routed through GameplayAlertsUI's left slide-in alert.</summary>
         public void ShowEvent(string title, string body, Color color)
         {
+            if (GameplayAlertsUI.Instance != null)
+            {
+                GameplayAlertsUI.Instance.ShowLeftAlert("OLAY", title, body, color);
+                if (RTSAudioManager.Instance != null)
+                {
+                    if (!string.IsNullOrEmpty(title) && title.Contains("SEL"))
+                        RTSAudioManager.Instance.PlayFlood();
+                    else
+                        RTSAudioManager.Instance.PlayEventHorn();
+                }
+                return;
+            }
             if (_eventRoot == null) return;
             _eventTitle.text = title;
             _eventTitle.font = UISkin.PickFont(StripTags(title), true);
@@ -390,7 +402,7 @@ namespace RTS.Gameplay
         private void BuildTopBar()
         {
             Image bar = UISkin.Panel("AoE_TopBar", _inGameRoot.transform, "bar_top", Color.white, raycast: true);
-            UISkin.Rect(bar.gameObject, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), Vector2.zero, new Vector2(0f, 52f));
+            UISkin.Rect(bar.gameObject, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), Vector2.zero, new Vector2(0f, 56f));
             RectTransform brt = bar.rectTransform;
             brt.anchorMin = new Vector2(0f, 1f);
             brt.anchorMax = new Vector2(1f, 1f);
@@ -401,42 +413,45 @@ namespace RTS.Gameplay
             {
                 int idx = k;
                 GameObject chip = UISkin.Node($"ResChip_{k}", b);
-                UISkin.Rect(chip, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(10f + k * 176f, -3f), new Vector2(170f, 44f));
+                UISkin.Rect(chip, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(10f + k * 170f, -6f), new Vector2(166f, 44f));
                 Image hit = chip.AddComponent<Image>();
                 hit.color = new Color(0f, 0f, 0f, 0f);
-                UISkin.Icon("Icon", chip.transform, icons[k], new Vector2(22f, 0f), new Vector2(40f, 40f), new Vector2(0f, 0.5f));
-                Text amount = Txt(chip.transform, "0", 23, UISkin.TextLight, TextAnchor.MiddleLeft,
-                    new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(46f, 7f), new Vector2(120f, 28f));
+                UISkin.Icon("Icon", chip.transform, icons[k], new Vector2(22f, 0f), new Vector2(38f, 38f), new Vector2(0f, 0.5f));
+                Text amount = Txt(chip.transform, "0", 22, UISkin.TextLight, TextAnchor.MiddleLeft,
+                    new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(46f, 7f), new Vector2(118f, 28f));
                 amount.fontStyle = FontStyle.Bold;
                 Text rate = Txt(chip.transform, "", 13, new Color(0.6f, 0.92f, 0.55f), TextAnchor.MiddleLeft,
-                    new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(47f, -13f), new Vector2(120f, 18f));
+                    new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(47f, -13f), new Vector2(118f, 18f));
                 _resChips[k] = new ResChip { Amount = amount, Rate = rate };
                 _resChipRoots.Add(chip);
                 UISkin.Hover(chip, () => _hoverRes = idx, () => { if (_hoverRes == idx) _hoverRes = -1; });
             }
 
-            // Hanging centre tab: clock, season, progress, warning
-            Image tab = Panel("CenterTab", _inGameRoot.transform, "bar_center", new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), Vector2.zero, new Vector2(400f, 100f), raycast: true);
-            Transform t = tab.transform;
-            UISkin.Icon("ClockIcon", t, "ico_time", new Vector2(-62f, -22f), new Vector2(26f, 26f), new Vector2(0.5f, 1f));
-            _topClockText = Txt(t, "00:00", 25, UISkin.Gold, TextAnchor.MiddleLeft, new Vector2(0.5f, 1f), new Vector2(0f, 0.5f),
-                new Vector2(-44f, -22f), new Vector2(120f, 32f), title: true);
-            _topPhaseText = Txt(t, "", 15, UISkin.TextLight, TextAnchor.MiddleCenter, new Vector2(0.5f, 1f), new Vector2(0.5f, 0.5f),
-                new Vector2(0f, -48f), new Vector2(330f, 20f));
+            // Centre clock & season block embedded cleanly inside the top bar (no overlapping hanging box)
+            GameObject centerInfo = UISkin.Node("CenterInfo", b);
+            UISkin.Rect(centerInfo, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(480f, 52f));
+            Transform t = centerInfo.transform;
+            UISkin.Icon("ClockIcon", t, "ico_time", new Vector2(-196f, -15f), new Vector2(18f, 18f), new Vector2(0.5f, 1f));
+            _topClockText = Txt(t, "00:00", 19, UISkin.Gold, TextAnchor.MiddleLeft, new Vector2(0.5f, 1f), new Vector2(0f, 0.5f),
+                new Vector2(-182f, -15f), new Vector2(68f, 24f), title: true);
+            _topPhaseText = Txt(t, "", 14, UISkin.TextLight, TextAnchor.MiddleLeft, new Vector2(0.5f, 1f), new Vector2(0f, 0.5f),
+                new Vector2(-108f, -15f), new Vector2(340f, 22f));
+            _topPhaseText.horizontalOverflow = HorizontalWrapMode.Overflow;
             Image track = Flat("PhaseTrack", t, new Color(0.05f, 0.06f, 0.08f, 0.95f), new Vector2(0.5f, 1f), new Vector2(0.5f, 0.5f),
-                new Vector2(0f, -64f), new Vector2(250f, 6f));
-            _phaseFillImg = Flat("PhaseFill", track.transform, UISkin.Gold, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), Vector2.zero, new Vector2(0f, 6f));
+                new Vector2(0f, -50f), new Vector2(250f, 4f));
+            _phaseFillImg = Flat("PhaseFill", track.transform, UISkin.Gold, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), Vector2.zero, new Vector2(0f, 4f));
             _phaseFill = _phaseFillImg.rectTransform;
             _phaseFill.anchorMin = new Vector2(0f, 0f);
             _phaseFill.anchorMax = new Vector2(0f, 1f);
             _phaseFill.sizeDelta = new Vector2(0f, 0f);
-            track.gameObject.SetActive(false); // no decorative progress line (flat HUD)
+            track.gameObject.SetActive(false); // flat HUD
             _topNextText = Txt(t, "", 12, UISkin.TextMuted, TextAnchor.MiddleCenter, new Vector2(0.5f, 1f), new Vector2(0.5f, 0.5f),
-                new Vector2(0f, -79f), new Vector2(330f, 16f));
+                new Vector2(0f, -38f), new Vector2(460f, 18f));
+            _topNextText.horizontalOverflow = HorizontalWrapMode.Overflow;
 
-            // Event ribbon (season change, eliminations) drops from the tab
+            // Legacy fallback event ribbon (only used if GameplayAlertsUI is absent)
             _eventRoot = UISkin.Node("EventRibbon", _inGameRoot.transform);
-            UISkin.Rect(_eventRoot, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -100f), new Vector2(760f, 150f));
+            UISkin.Rect(_eventRoot, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -68f), new Vector2(760f, 150f));
             _eventGroup = _eventRoot.AddComponent<CanvasGroup>();
             _eventGroup.blocksRaycasts = false;
             _eventGroup.interactable = false;
@@ -452,13 +467,13 @@ namespace RTS.Gameplay
             ts.effectDistance = new Vector2(2f, -2f);
             _eventRoot.SetActive(false);
 
-            // Bonus sub-event pill (hangs under the bar, right of the tab)
-            Image pill = Panel("SubEventPill", _inGameRoot.transform, "panel_dark", new Vector2(0.5f, 1f), new Vector2(0f, 1f), new Vector2(206f, -50f),
-                new Vector2(390f, 44f), raycast: true);
+            // Bonus sub-event pill (cleanly under the top bar, left of PlayerList)
+            Image pill = Panel("SubEventPill", _inGameRoot.transform, "panel_dark", new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-382f, -64f),
+                new Vector2(360f, 44f), raycast: true);
             _subEventPill = pill.gameObject;
             UISkin.Icon("Icon", pill.transform, "ico_event", new Vector2(22f, 0f), new Vector2(28f, 28f), new Vector2(0f, 0.5f));
             _subEventText = Txt(pill.transform, "", 13, new Color(1f, 0.92f, 0.68f), TextAnchor.MiddleLeft, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f),
-                new Vector2(40f, 0f), new Vector2(280f, 38f));
+                new Vector2(40f, 0f), new Vector2(250f, 38f));
             _subEventText.horizontalOverflow = HorizontalWrapMode.Wrap;
             _subEventText.lineSpacing = 0.95f;
             Button go = UISkin.Button(pill.transform, "Git", new Vector2(-8f, 0f), new Vector2(58f, 28f), () =>
@@ -471,25 +486,25 @@ namespace RTS.Gameplay
 
             // Right: follow (spectator), speed, MENÜ
             _topFollowText = Txt(b, "", 15, UISkin.TextLight, TextAnchor.MiddleRight, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f),
-                new Vector2(-316f, 2f), new Vector2(250f, 30f));
-            _followPrev = UISkin.Button(b, "<", new Vector2(-582f, 2f), new Vector2(28f, 28f), () => CycleFollow(-1), fontSize: 13,
+                new Vector2(-316f, 0f), new Vector2(250f, 30f));
+            _followPrev = UISkin.Button(b, "<", new Vector2(-582f, 0f), new Vector2(28f, 28f), () => CycleFollow(-1), fontSize: 13,
                 anchor: new Vector2(1f, 0.5f)).gameObject;
-            _followNext = UISkin.Button(b, ">", new Vector2(-296f, 2f), new Vector2(28f, 28f), () => CycleFollow(1), fontSize: 13,
+            _followNext = UISkin.Button(b, ">", new Vector2(-296f, 0f), new Vector2(28f, 28f), () => CycleFollow(1), fontSize: 13,
                 anchor: new Vector2(1f, 0.5f)).gameObject;
             float[] speeds = { 1f, 2f, 4f };
             for (int s = 0; s < 3; s++)
             {
                 float sp = speeds[s];
-                Button sb = UISkin.Button(b, $"{sp:0}x", new Vector2(-252f + s * 44f, 2f), new Vector2(40f, 30f), () => SetGameSpeed(sp), fontSize: 13,
+                Button sb = UISkin.Button(b, $"{sp:0}x", new Vector2(-252f + s * 44f, 0f), new Vector2(40f, 30f), () => SetGameSpeed(sp), fontSize: 13,
                     anchor: new Vector2(1f, 0.5f));
                 _speedBtnImgs[s] = sb.GetComponent<Image>();
                 _speedBtns[s] = sb;
             }
-            Button menu = UISkin.Button(b, "MENÜ", new Vector2(-72f, 2f), new Vector2(120f, 34f), () => SetPauseMenu(true), primary: true, fontSize: 15,
+            Button menu = UISkin.Button(b, "MENÜ", new Vector2(-72f, 0f), new Vector2(120f, 34f), () => SetPauseMenu(true), primary: true, fontSize: 15,
                 anchor: new Vector2(1f, 0.5f));
 
             _resTooltip = Panel("ResourceTooltip", _inGameRoot.transform, "panel_dark", new Vector2(0f, 1f), new Vector2(0f, 1f),
-                new Vector2(10f, -56f), new Vector2(480f, 236f)).gameObject;
+                new Vector2(10f, -64f), new Vector2(480f, 236f)).gameObject;
             _resTooltipText = Txt(_resTooltip.transform, "", 14, UISkin.TextLight, TextAnchor.UpperLeft, new Vector2(0f, 1f), new Vector2(0f, 1f),
                 new Vector2(20f, -16f), new Vector2(440f, 210f));
             _resTooltipText.lineSpacing = 1.08f;
@@ -513,7 +528,7 @@ namespace RTS.Gameplay
         // ---------------------------------------------------------------- PLAYER LIST
         private void BuildPlayerList()
         {
-            Image p = Panel("PlayerList", _inGameRoot.transform, "panel_dark", new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-10f, -58f),
+            Image p = Panel("PlayerList", _inGameRoot.transform, "panel_dark", new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-10f, -64f),
                 new Vector2(360f, 150f));
             _scoreRoot = p.gameObject;
             _scoreRect = p.rectTransform;
@@ -807,15 +822,15 @@ namespace RTS.Gameplay
         // ---------------------------------------------------------------- TOAST
         private void BuildToast()
         {
-            Image t = Panel("PlayerActionToast", _inGameRoot.transform, "panel_dark", new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -268f),
-                new Vector2(780f, 46f));
+            Image t = Panel("PlayerActionToast", _inGameRoot.transform, "panel_dark", new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -132f),
+                new Vector2(580f, 38f));
             _toastBanner = t.gameObject;
             _toastBg = t;
             _toastGroup = _toastBanner.AddComponent<CanvasGroup>();
             _toastGroup.blocksRaycasts = false;
             _toastGroup.interactable = false;
-            _toastText = Txt(t.transform, "", 15, UISkin.TextLight, TextAnchor.MiddleCenter, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
-                Vector2.zero, new Vector2(750f, 40f));
+            _toastText = Txt(t.transform, "", 14, UISkin.TextLight, TextAnchor.MiddleCenter, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                Vector2.zero, new Vector2(550f, 34f));
             _toastText.fontStyle = FontStyle.Bold;
             _toastBanner.SetActive(false);
         }
@@ -878,16 +893,16 @@ namespace RTS.Gameplay
             dim.raycastTarget = true;
 
             Image p = Panel("PausePanel", _pauseRoot.transform, "frame_wood", new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero,
-                new Vector2(480f, 700f), raycast: true);
+                new Vector2(480f, 760f), raycast: true);
             Transform t = p.transform;
             _pauseTitle = Txt(t, "OYUN DURAKLATILDI", 28, UISkin.Gold, TextAnchor.MiddleCenter, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f),
                 new Vector2(0f, -30f), new Vector2(440f, 40f), title: true);
 
-            float y = -122f;
-            const float step = 62f;
-            UISkin.Button(t, "OYUNA DEVAM", new Vector2(0f, y), new Vector2(360f, 52f), () => SetPauseMenu(false), primary: true, fontSize: 18,
+            float y = -118f;
+            const float step = 58f;
+            UISkin.Button(t, "OYUNA DEVAM", new Vector2(0f, y), new Vector2(360f, 50f), () => SetPauseMenu(false), primary: true, fontSize: 18,
                 anchor: new Vector2(0.5f, 1f));
-            UISkin.Button(t, "NASIL OYNANIR", new Vector2(0f, y - step), new Vector2(360f, 48f), () => _helpPage.SetActive(!_helpPage.activeSelf),
+            UISkin.Button(t, "NASIL OYNANIR", new Vector2(0f, y - step), new Vector2(360f, 46f), () => _helpPage.SetActive(!_helpPage.activeSelf),
                 fontSize: 16, anchor: new Vector2(0.5f, 1f));
 
             Txt(t, "OYUN HIZI", 13, UISkin.GoldDim, TextAnchor.MiddleLeft, new Vector2(0.5f, 1f), new Vector2(0f, 0.5f), new Vector2(-180f, y - step * 2f),
@@ -900,19 +915,24 @@ namespace RTS.Gameplay
                     anchor: new Vector2(0.5f, 1f));
             }
 
-            Button vec = UISkin.Button(t, "TAKTİK OKLARI: AÇIK", new Vector2(0f, y - step * 3f), new Vector2(360f, 46f), () =>
+            Button vec = UISkin.Button(t, "TAKTİK OKLARI: AÇIK", new Vector2(0f, y - step * 3f), new Vector2(360f, 44f), () =>
             {
                 if (TacticalVisualDirector.Instance == null) return;
                 TacticalVisualDirector.Instance.ShowTacticalVectors = !TacticalVisualDirector.Instance.ShowTacticalVectors;
             }, fontSize: 15, anchor: new Vector2(0.5f, 1f));
             _pauseVectorsLabel = vec.GetComponentInChildren<Text>();
-            UISkin.Button(t, "DENGE RAPORU (Monte Carlo)", new Vector2(0f, y - step * 4f), new Vector2(360f, 46f), ShowMonteCarlo,
+            Button cwarn = UISkin.Button(t, "KRİZ UYARI METNİ: AÇIK", new Vector2(0f, y - step * 4f), new Vector2(360f, 44f), () =>
+            {
+                GameplayAlertsUI.HideCrisisWarning = !GameplayAlertsUI.HideCrisisWarning;
+            }, fontSize: 15, anchor: new Vector2(0.5f, 1f));
+            _pauseCrisisWarnLabel = cwarn.GetComponentInChildren<Text>();
+            UISkin.Button(t, "DENGE RAPORU (Monte Carlo)", new Vector2(0f, y - step * 5f), new Vector2(360f, 44f), ShowMonteCarlo,
                 tint: new Color(0.48f, 0.42f, 0.36f), fontSize: 15, anchor: new Vector2(0.5f, 1f));
-            _pauseMenuBtn = UISkin.Button(t, "ANA MENÜYE DÖN", new Vector2(0f, y - step * 5f - 10f), new Vector2(360f, 48f), () => ArmConfirm(1),
+            _pauseMenuBtn = UISkin.Button(t, "ANA MENÜYE DÖN", new Vector2(0f, y - step * 6f - 10f), new Vector2(360f, 46f), () => ArmConfirm(1),
                 tint: new Color(0.58f, 0.34f, 0.28f), fontSize: 16, anchor: new Vector2(0.5f, 1f));
-            _pauseQuitBtn = UISkin.Button(t, "OYUNDAN ÇIK", new Vector2(0f, y - step * 6f - 10f), new Vector2(360f, 48f), () => ArmConfirm(2),
+            _pauseQuitBtn = UISkin.Button(t, "OYUNDAN ÇIK", new Vector2(0f, y - step * 7f - 10f), new Vector2(360f, 46f), () => ArmConfirm(2),
                 tint: new Color(0.5f, 0.26f, 0.22f), fontSize: 16, anchor: new Vector2(0.5f, 1f));
-            _pauseHint = Txt(t, "", 13, UISkin.TextMuted, TextAnchor.MiddleCenter, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 26f),
+            _pauseHint = Txt(t, "", 13, UISkin.TextMuted, TextAnchor.MiddleCenter, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 22f),
                 new Vector2(420f, 40f));
 
             // How to play page (right of the menu)
@@ -1026,6 +1046,7 @@ namespace RTS.Gameplay
             _pauseHint.text = net;
             bool vec = TacticalVisualDirector.Instance != null && TacticalVisualDirector.Instance.ShowTacticalVectors;
             if (_pauseVectorsLabel != null) _pauseVectorsLabel.text = vec ? "TAKTİK OKLARI: AÇIK" : "TAKTİK OKLARI: KAPALI";
+            if (_pauseCrisisWarnLabel != null) _pauseCrisisWarnLabel.text = GameplayAlertsUI.HideCrisisWarning ? "KRİZ UYARI METNİ: KAPALI" : "KRİZ UYARI METNİ: AÇIK";
         }
 
         private void BuildMonteCarloModal(Transform parent)
@@ -1099,7 +1120,7 @@ namespace RTS.Gameplay
 
             // Spectators get the battle feed under the player list; players keep a clean screen
             BattleFeedUI.Visible = !isPlayer;
-            BattleFeedUI.TopOffset = -58f - _scoreRect.sizeDelta.y - 8f;
+            BattleFeedUI.TopOffset = -64f - _scoreRect.sizeDelta.y - 8f;
         }
 
         private void LateUpdate()
@@ -1225,8 +1246,8 @@ namespace RTS.Gameplay
                 _phaseFillImg.color = Color.Lerp(new Color(0.9f, 0.3f, 0.2f), new Color(1f, 0.7f, 0.4f), pulse);
                 bool isFinalFlood = next == ClimatePhase.Flood && c.PermanentWaterTier >= 2;
                 _topNextText.text = isFinalFlood
-                    ? $"<color=#FF7A5C><b>! {c.PhaseTimeRemaining:F0} sn: BÜYÜK SON SEL, TAÇ KALESİ'NE GÖÇ ET!</b></color>"
-                    : $"<color=#FF8A6A><b>! {c.PhaseTimeRemaining:F0} sn sonra kriz: {FormatPhaseTitle(next)}</b></color>";
+                    ? $"<color=#FFB067><b>{c.PhaseTimeRemaining:F0} sn: BÜYÜK SON SEL, TAÇ KALESİ'NE GÖÇ ET!</b></color>"
+                    : $"<color=#FFC878><b>{c.PhaseTimeRemaining:F0} sn sonra kriz: {FormatPhaseTitle(next)}</b></color>";
             }
             else
             {
@@ -1302,7 +1323,7 @@ namespace RTS.Gameplay
             bool show = _hoverRes >= 0;
             if (_resTooltip.activeSelf != show) _resTooltip.SetActive(show);
             if (!show) return;
-            ((RectTransform)_resTooltip.transform).anchoredPosition = new Vector2(10f + _hoverRes * 176f, -56f);
+            ((RectTransform)_resTooltip.transform).anchoredPosition = new Vector2(10f + _hoverRes * 170f, -64f);
             _resTooltipText.text = BuildResourceTooltip(mgr, ps, e, _hoverRes, cur);
         }
 
@@ -1313,8 +1334,8 @@ namespace RTS.Gameplay
             float a = _eventTimer > EventDuration - 0.35f ? (EventDuration - _eventTimer) / 0.35f
                     : _eventTimer < 0.8f ? _eventTimer / 0.8f : 1f;
             _eventGroup.alpha = Mathf.Clamp01(a);
-            float drop = (1f - Mathf.Clamp01(a)) * 24f;
-            ((RectTransform)_eventRoot.transform).anchoredPosition = new Vector2(0f, -100f + drop);
+            float drop = (1f - Mathf.Clamp01(a)) * 18f;
+            ((RectTransform)_eventRoot.transform).anchoredPosition = new Vector2(0f, -68f + drop);
             if (_eventTimer <= 0f) _eventRoot.SetActive(false);
         }
 

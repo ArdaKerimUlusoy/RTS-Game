@@ -96,7 +96,7 @@ namespace RTS.Gameplay
             _placementRingGo = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
             _placementRingGo.name = "PlacementPreviewRing";
             _placementRingGo.transform.SetParent(transform, false);
-            _placementRingGo.transform.localScale = new Vector3(5.6f, 0.06f, 5.6f);
+            _placementRingGo.transform.localScale = new Vector3(5.6f, 0.015f, 5.6f);
             Collider col = _placementRingGo.GetComponent<Collider>();
             if (col != null) Destroy(col);
 
@@ -557,8 +557,8 @@ namespace RTS.Gameplay
             if (!_placementRingGo.activeSelf)
                 _placementRingGo.SetActive(true);
 
-            _placementRingGo.transform.position = pt + Vector3.up * 0.14f;
-            _placementRingGo.transform.localScale = new Vector3(ringDiameter, 0.06f, ringDiameter);
+            _placementRingGo.transform.position = pt + Vector3.up * 0.39f;
+            _placementRingGo.transform.localScale = new Vector3(ringDiameter, 0.015f, ringDiameter);
 
             Color ringCol = valid ? new Color(0.22f, 0.95f, 0.46f, 0.85f) : new Color(1.0f, 0.28f, 0.24f, 0.85f);
             RTSTeamColors.ApplyColor(_placementRingRenderer, ringCol);

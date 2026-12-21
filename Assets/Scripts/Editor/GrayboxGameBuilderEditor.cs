@@ -535,10 +535,10 @@ namespace RTS.EditorTools
             CreatePrim(PrimitiveType.Cylinder, "PennantPole", scoutRoot.transform, new Vector3(0f, 2.7f, -0.2f), new Vector3(0.10f, 1.5f, 0.10f), darkMat, false);
             var flag = CreatePrim(PrimitiveType.Cube, "ScoutPennantFlag", scoutRoot.transform, new Vector3(0f, 3.8f, -0.75f), new Vector3(0.14f, 0.65f, 1.15f), unlitRingMat, false);
             teamRenderers.Add(flag.GetComponent<Renderer>());
-            var radar = CreatePrim(PrimitiveType.Cylinder, "ScoutRadarRing", scoutRoot.transform, new Vector3(0f, 0.08f, 0f), new Vector3(6.0f, 0.03f, 6.0f), unlitRingMat, false);
+            var radar = CreatePrim(PrimitiveType.Cylinder, "ScoutRadarRing", scoutRoot.transform, new Vector3(0f, 0.15f, 0f), new Vector3(6.0f, 0.012f, 6.0f), unlitRingMat, false);
             scoutRoot.SetActive(false);
 
-            GameObject selRing = CreatePrim(PrimitiveType.Cylinder, "SelectionRing", root.transform, new Vector3(0f, 0.08f, 0f), new Vector3(2.4f, 0.05f, 2.4f), unlitRingMat, false);
+            GameObject selRing = CreatePrim(PrimitiveType.Cylinder, "SelectionRing", root.transform, new Vector3(0f, 0.26f, 0f), new Vector3(2.4f, 0.015f, 2.4f), unlitRingMat, false);
             selRing.SetActive(false);
 
             Transform hbFill = CreateMiniHealthBar(root.transform, new Vector3(0f, 2.75f, 0f), 1.6f, darkMat, unlitRingMat);
@@ -668,7 +668,7 @@ namespace RTS.EditorTools
             NetworkResourceNode node = root.AddComponent<NetworkResourceNode>();
             node.CaptureRadius = 12.5f;
 
-            GameObject ring = CreatePrim(PrimitiveType.Cylinder, "TerritoryRing", root.transform, new Vector3(0f, 0.08f, 0f), new Vector3(11.0f, 0.04f, 11.0f), litMat, false);
+            GameObject ring = CreatePrim(PrimitiveType.Cylinder, "TerritoryRing", root.transform, new Vector3(0f, 0.04f, 0f), new Vector3(11.0f, 0.015f, 11.0f), litMat, false);
 
             Material wheatMat = GetOrCreateMatteMaterial("M_MatteWheatV3", new Color(0.84f, 0.70f, 0.24f));
             Material goldMat = GetOrCreateMatteMaterial("M_MatteGoldVeinV3", new Color(0.95f, 0.78f, 0.18f));
@@ -846,7 +846,7 @@ namespace RTS.EditorTools
             runtime.RiverWaterStrip = riverStrip.transform;
 
             GameObject oceanPlane = CreatePrim(PrimitiveType.Cube, "RisingIslandOcean", worldRoot.transform,
-                new Vector3(0f, -0.6f, 0f), new Vector3(900f, 0.4f, 820f), oceanMat, false);
+                new Vector3(0f, -0.6f, 0f), new Vector3(12000f, 0.4f, 12000f), oceanMat, false);
             MarkIgnoreFromNavMesh(oceanPlane);
             runtime.WaterPlane = oceanPlane.transform;
 
@@ -960,7 +960,7 @@ namespace RTS.EditorTools
             Camera mainCam = Camera.main;
             if (mainCam != null)
             {
-                mainCam.farClipPlane = 1200f;
+                mainCam.farClipPlane = 2400f;
                 mainCam.transform.position = new Vector3(0f, 118f, -115f);
                 mainCam.transform.rotation = Quaternion.Euler(52f, 0f, 0f);
                 RTSCameraController camCtrl = mainCam.GetComponent<RTSCameraController>();

@@ -61,6 +61,14 @@ namespace RTS.Gameplay
         private bool _iceActive;
         private bool _avalancheActive;
         private Material _hexTerrainRuntimeMat;
+        private Mesh _northMouthMesh, _southMouthMesh;
+        private GameObject _northMouthGo, _southMouthGo;
+        private float _mouthHalfZ = 178f;
+        private float _lastMouthRiverY = -999f;
+        private float _lastMouthOceanY = -999f;
+        private const int MouthSteps = 16;
+        private const float MouthFlatEndZ = 191f;
+        private const float MouthOceanEndZ = 208f;
 
         // Runtime NavMesh refresh state
         private NavMeshData _runtimeNavMeshData;
@@ -78,7 +86,160 @@ namespace RTS.Gameplay
                 SculptedTerrain = GetComponentInChildren<Terrain>();
 
             UpgradeHexTerrainShader();
+            SetupSeamlessOceanAndRiverMouths();
             EnsureRuntimeNavMeshSetup();
+        }
+
+        /// <summary>
+        /// Ensures the ocean extends past the fog horizon (no visible water cutoff) and builds seamless
+        /// North/South estuary meshes bridging RiverWaterStrip directly into RisingIslandOcean.
+        /// </summary>
+        private void SetupSeamlessOceanAndRiverMouths()
+        {
+            if (WaterPlane != null)
+            {
+                Vector3 ws = WaterPlane.localScale;
+                if (ws.x < 12000f || ws.z < 12000f)
+                    WaterPlane.localScale = new Vector3(Mathf.Max(ws.x, 12000f), ws.y, Mathf.Max(ws.z, 12000f));
+            }
+
+            Camera cam = Camera.main;
+            if (cam != null && cam.farClipPlane < 2400f)
+                cam.farClipPlane = 2400f;
+
+            if (RiverWaterStrip == null || WaterPlane == null) return;
+
+            _mouthHalfZ = RiverWaterStrip.localScale.z * 0.5f;
+
+            Renderer riverR = RiverWaterStrip.GetComponent<Renderer>();
+            Renderer oceanR = WaterPlane.GetComponent<Renderer>();
+            Color riverCol = new Color(0.16f, 0.48f, 0.64f, 1f);
+            Color oceanCol = new Color(0.11f, 0.36f, 0.54f, 1f);
+            if (riverR != null && riverR.sharedMaterial != null)
+                riverCol = riverR.sharedMaterial.HasProperty("_BaseColor") ? riverR.sharedMaterial.GetColor("_BaseColor") : riverR.sharedMaterial.color;
+            if (oceanR != null && oceanR.sharedMaterial != null)
+                oceanCol = oceanR.sharedMaterial.HasProperty("_BaseColor") ? oceanR.sharedMaterial.GetColor("_BaseColor") : oceanR.sharedMaterial.color;
+
+            // Smooth 1D gradient texture from river colour to ocean colour (keeps exact same matte lighting as both planes)
+            Texture2D gradTex = new Texture2D(1, 64, TextureFormat.RGBA32, false);
+            gradTex.wrapMode = TextureWrapMode.Clamp;
+            gradTex.filterMode = FilterMode.Bilinear;
+            for (int y = 0; y < 64; y++)
+            {
+                float u = y / 63f;
+                float blend = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.25f, 0.92f, u));
+                gradTex.SetPixel(0, y, Color.Lerp(riverCol, oceanCol, blend));
+            }
+            gradTex.Apply(false, true);
+
+            Material mouthMat;
+            if (riverR != null && riverR.sharedMaterial != null)
+                mouthMat = new Material(riverR.sharedMaterial);
+            else
+                mouthMat = new Material(Shader.Find("Universal Render Pipeline/Simple Lit") ?? Shader.Find("Standard"));
+            mouthMat.name = "M_RiverOceanMerge";
+            mouthMat.color = Color.white;
+            if (mouthMat.HasProperty("_BaseColor")) mouthMat.SetColor("_BaseColor", Color.white);
+            if (mouthMat.HasProperty("_BaseMap")) mouthMat.SetTexture("_BaseMap", gradTex);
+            mouthMat.mainTexture = gradTex;
+
+            _northMouthGo = CreateRiverMouthObject("RiverMouth_North", mouthMat, out _northMouthMesh);
+            _southMouthGo = CreateRiverMouthObject("RiverMouth_South", mouthMat, out _southMouthMesh);
+            UpdateRiverMouthMeshes(force: true);
+        }
+
+        private GameObject CreateRiverMouthObject(string objName, Material mat, out Mesh mesh)
+        {
+            GameObject go = new GameObject(objName);
+            go.transform.SetParent(transform, false);
+            go.transform.localPosition = Vector3.zero;
+            mesh = new Mesh { name = objName + "_Mesh" };
+            mesh.MarkDynamic();
+            go.AddComponent<MeshFilter>().sharedMesh = mesh;
+            MeshRenderer mr = go.AddComponent<MeshRenderer>();
+            mr.sharedMaterial = mat;
+            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            mr.receiveShadows = true;
+            MarkIgnoredFromNavBuild(go);
+            return go;
+        }
+
+        private void UpdateRiverMouthMeshes(bool force = false)
+        {
+            if (_northMouthMesh == null || _southMouthMesh == null) return;
+            if (!force && Mathf.Abs(CurrentRiverY - _lastMouthRiverY) < 0.002f && Mathf.Abs(CurrentWaterY - _lastMouthOceanY) < 0.002f)
+                return;
+            _lastMouthRiverY = CurrentRiverY;
+            _lastMouthOceanY = CurrentWaterY;
+
+            float riverTop = CurrentRiverY + (RiverWaterStrip != null ? RiverWaterStrip.localScale.y * 0.5f : 0.08f);
+            float oceanTop = CurrentWaterY + (WaterPlane != null ? WaterPlane.localScale.y * 0.5f : 0.20f);
+            bool visible = riverTop > oceanTop + 0.04f;
+
+            if (_northMouthGo.activeSelf != visible) _northMouthGo.SetActive(visible);
+            if (_southMouthGo.activeSelf != visible) _southMouthGo.SetActive(visible);
+            if (!visible) return;
+
+            RebuildMouthMesh(_northMouthMesh, +1f, riverTop, oceanTop);
+            RebuildMouthMesh(_southMouthMesh, -1f, riverTop, oceanTop);
+        }
+
+        private void RebuildMouthMesh(Mesh mesh, float zSign, float riverTop, float oceanTop)
+        {
+            int rows = MouthSteps + 1;
+            Vector3[] verts = new Vector3[rows * 2];
+            Vector3[] norms = new Vector3[rows * 2];
+            Vector2[] uvs = new Vector2[rows * 2];
+            int[] tris = new int[MouthSteps * 6];
+
+            float zStart = _mouthHalfZ;
+            float zFlatEnd = Mathf.Max(zStart + 2f, MouthFlatEndZ);
+            float zEnd = Mathf.Max(zFlatEnd + 6f, MouthOceanEndZ);
+            float sinkTarget = oceanTop - 0.14f;
+
+            for (int i = 0; i < rows; i++)
+            {
+                float t = i / (float)MouthSteps;
+                float zMag = Mathf.Lerp(zStart, zEnd, t);
+                float slopeT = Mathf.Clamp01((zMag - zFlatEnd) / (zEnd - zFlatEnd));
+                float smooth = slopeT * slopeT * (3f - 2f * slopeT);
+                float y = Mathf.Lerp(riverTop, sinkTarget, smooth);
+                float halfW = Mathf.Lerp(23.5f, 19.5f, smooth);
+
+                float z = zMag * zSign;
+                verts[i * 2] = new Vector3(-halfW, y, z);
+                verts[i * 2 + 1] = new Vector3(halfW, y, z);
+                norms[i * 2] = Vector3.up;
+                norms[i * 2 + 1] = Vector3.up;
+                uvs[i * 2] = new Vector2(0f, t);
+                uvs[i * 2 + 1] = new Vector2(1f, t);
+            }
+
+            for (int i = 0; i < MouthSteps; i++)
+            {
+                int v0 = i * 2;
+                int v1 = v0 + 1;
+                int v2 = v0 + 2;
+                int v3 = v0 + 3;
+                int ti = i * 6;
+                if (zSign > 0f)
+                {
+                    tris[ti] = v0; tris[ti + 1] = v2; tris[ti + 2] = v1;
+                    tris[ti + 3] = v1; tris[ti + 4] = v2; tris[ti + 5] = v3;
+                }
+                else
+                {
+                    tris[ti] = v0; tris[ti + 1] = v1; tris[ti + 2] = v2;
+                    tris[ti + 3] = v1; tris[ti + 4] = v3; tris[ti + 5] = v2;
+                }
+            }
+
+            mesh.Clear();
+            mesh.vertices = verts;
+            mesh.normals = norms;
+            mesh.uv = uvs;
+            mesh.triangles = tris;
+            mesh.RecalculateBounds();
         }
 
         /// <summary>
@@ -771,6 +932,7 @@ namespace RTS.Gameplay
                 rp.y = CurrentRiverY;
                 RiverWaterStrip.position = rp;
             }
+            UpdateRiverMouthMeshes();
         }
     }
 }

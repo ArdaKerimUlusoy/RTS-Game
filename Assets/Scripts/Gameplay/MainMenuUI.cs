@@ -40,7 +40,7 @@ namespace RTS.Gameplay
         // settings
         private Text _setMusicVal, _setSfxVal;
         private RectTransform _setMusicFill, _setSfxFill;
-        private Button _setFullscreenBtn, _setQualityBtn, _setVectorsBtn;
+        private Button _setFullscreenBtn, _setQualityBtn, _setVectorsBtn, _setCrisisWarnBtn;
 
         // online
         private InputField _sessionNameInput, _codeInput;
@@ -219,16 +219,18 @@ namespace RTS.Gameplay
             sh.color = sh.sprite != null ? Color.white : new Color(0f, 0f, 0f, 0.45f);
             sh.raycastTarget = false;
 
-            Text kicker = UISkin.LabelAt(c, "İKLİMİN", 28, FontStyle.Normal, TextAnchor.MiddleLeft, UISkin.Gold,
-                new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(110f, -92f), new Vector2(700f, 40f));
-            UISkin.AsTitle(kicker);
-            Text title = UISkin.LabelAt(c, "ŞEKİLLENDİRDİĞİ DÜNYA", 54, FontStyle.Normal, TextAnchor.MiddleLeft, UISkin.TextLight,
-                new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(106f, -132f), new Vector2(1000f, 74f));
+            Text title = UISkin.LabelAt(c, "NOMARA", 78, FontStyle.Bold, TextAnchor.MiddleLeft, UISkin.TextLight,
+                new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(106f, -86f), new Vector2(800f, 92f));
             UISkin.AsTitle(title);
             title.horizontalOverflow = HorizontalWrapMode.Overflow;
             Shadow ts = title.gameObject.AddComponent<Shadow>();
             ts.effectColor = new Color(0f, 0f, 0f, 0.9f);
             ts.effectDistance = new Vector2(3f, -4f);
+
+            Text subtitle = UISkin.LabelAt(c, "İKLİMİN ŞEKİLLENDİRDİĞİ DÜNYA", 20, FontStyle.Normal, TextAnchor.MiddleLeft, UISkin.GoldDim,
+                new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(110f, -176f), new Vector2(700f, 32f));
+            UISkin.AsTitle(subtitle);
+            subtitle.horizontalOverflow = HorizontalWrapMode.Overflow;
 
             _menuDesc = UISkin.LabelAt(c, "", 16, FontStyle.Normal, TextAnchor.UpperLeft, new Color(0.78f, 0.76f, 0.70f),
                 new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(112f, -680f), new Vector2(540f, 44f));
@@ -379,7 +381,7 @@ namespace RTS.Gameplay
         {
             _settingsRoot = UISkin.Node("SettingsMenu", root);
             Stretch(_settingsRoot);
-            Image p = CenterPanel("SettingsPanel", _settingsRoot.transform, "frame_wood", Vector2.zero, new Vector2(680f, 520f));
+            Image p = CenterPanel("SettingsPanel", _settingsRoot.transform, "frame_wood", Vector2.zero, new Vector2(680f, 580f));
             Transform c = p.transform;
             Title(c, "AYARLAR", 34, -26f, 500f);
 
@@ -426,6 +428,16 @@ namespace RTS.Gameplay
                 RefreshSettingsUI();
             }, fontSize: 15, anchor: new Vector2(1f, 1f));
             ((RectTransform)_setVectorsBtn.transform).pivot = new Vector2(1f, 0.5f);
+
+            // Row 6: Crisis warning overlay
+            UISkin.LabelAt(c, "Kriz Uyarı Metni", 17, FontStyle.Bold, TextAnchor.MiddleLeft, UISkin.TextLight,
+                new Vector2(0f, 1f), new Vector2(0f, 0.5f), new Vector2(54f, -454f), new Vector2(240f, 32f));
+            _setCrisisWarnBtn = UISkin.Button(c, "AÇIK", new Vector2(-54f, -454f), new Vector2(210f, 40f), () =>
+            {
+                GameplayAlertsUI.HideCrisisWarning = !GameplayAlertsUI.HideCrisisWarning;
+                RefreshSettingsUI();
+            }, fontSize: 15, anchor: new Vector2(1f, 1f));
+            ((RectTransform)_setCrisisWarnBtn.transform).pivot = new Vector2(1f, 0.5f);
 
             UISkin.Button(c, "GERİ", new Vector2(0f, 44f), new Vector2(220f, 48f), () => ShowScreen(MenuScreen.Main), fontSize: 16,
                 anchor: new Vector2(0.5f, 0f));
@@ -480,6 +492,10 @@ namespace RTS.Gameplay
             {
                 bool vec = TacticalVisualDirector.Instance == null || TacticalVisualDirector.Instance.ShowTacticalVectors;
                 UISkin.SetButtonLabel(_setVectorsBtn, vec ? "AÇIK" : "KAPALI");
+            }
+            if (_setCrisisWarnBtn != null)
+            {
+                UISkin.SetButtonLabel(_setCrisisWarnBtn, GameplayAlertsUI.HideCrisisWarning ? "KAPALI" : "AÇIK");
             }
         }
 

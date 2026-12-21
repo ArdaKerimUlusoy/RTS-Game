@@ -10,26 +10,59 @@ namespace RTS.Gameplay
     /// "What needs my attention?" layer for the local player (client-side, visuals only):
     /// - Screen-edge arrows toward off-screen battles, attacked zones / camps and the bonus event (click = jump there).
     /// - Alert list on the left ("Erzak bölgen alınıyor!", "Ana Kampın saldırı altında!", "Erzak bitiyor!"), click = jump.
-    /// - Big centre banner + colour flash when the season changes, and a countdown before every crisis, each with
-    ///   one short "what to do" line.
+    /// - Left slide-in alert card when the season changes or a bonus event starts (slides in, holds, slides out).
+    /// - Compact, dismissible crisis countdown bar with a Hide toggle (also in Settings / Pause Menu).
     /// - Capture bars above resource zones that are being taken or are contested.
     /// </summary>
     public class GameplayAlertsUI : MonoBehaviour
     {
         public static GameplayAlertsUI Instance { get; private set; }
 
+        private const string HideCrisisWarningKey = "NOMARA_DisableCrisisBanner";
+        public static bool HideCrisisWarning
+        {
+            get => PlayerPrefs.GetInt(HideCrisisWarningKey, 0) == 1;
+            set { PlayerPrefs.SetInt(HideCrisisWarningKey, value ? 1 : 0); PlayerPrefs.Save(); }
+        }
+
         private Canvas _canvas;
         private RectTransform _root;
 
-        // ---- centre banner + flash + countdown
-        private CanvasGroup _bannerGroup;
-        private Text _bannerTitle, _bannerSub, _bannerTodo;
-        private float _bannerTimer;
-        private const float BannerDuration = 5.5f;
+        // ---- stacked season / event alerts (each appears center -> lerps to top-left stack, stays 30s, dismissible)
+        private class EventCard
+        {
+            public GameObject Go;
+            public RectTransform Rect;
+            public CanvasGroup Group;
+            public float Timer;
+            public Vector2 CurrentPos;
+            public bool HasDockedPos;
+        }
+        private readonly List<EventCard> _eventCards = new List<EventCard>();
+        private const int MaxEventCards = 4;
+        private const float BannerDuration = 30f;
+        private const float BannerWidth = 460f;
+        private const float BannerHeight = 116f;
+        private const float BannerGap = 10f;
+        private const float BannerRestLeftX = 14f;
+        private const float BannerRestTopY = -70f;
         private Image _flash;
         private float _flashTimer;
         private Color _flashColor;
+        private GameObject _countdownRoot;
+        private RectTransform _countdownRect;
+        private CanvasGroup _countdownGroup;
         private Text _countdown;
+        private Text _countdownTip;
+        private Button _countdownShowBtn;
+        private bool _crisisDismissedThisWave;
+        private float _countdownAnimElapsed;
+        private const float CountdownWidth = 620f;
+        private const float CountdownHeight = 76f;
+        private const float CountdownRestTopY = -64f;
+        private const float IntroFadeTime = 0.28f;
+        private const float CenterHoldTime = 1.85f;
+        private const float LerpTravelTime = 0.75f;
         private int _lastPhase = -1;
         private bool _lastWarning;
         private int _lastSubEvent;
@@ -113,31 +146,36 @@ namespace RTS.Gameplay
             // capture widgets (under everything else)
             for (int i = 0; i < MaxCaps; i++) _caps.Add(MakeCapWidget(cgo.transform, i));
 
-            // centre banner
-            GameObject b = UISkin.Node("SeasonBanner", cgo.transform);
-            UISkin.Rect(b, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0f, 60f), new Vector2(1100f, 210f));
-            _bannerGroup = b.AddComponent<CanvasGroup>();
-            _bannerGroup.blocksRaycasts = false;
-            _bannerGroup.interactable = false;
-            Image band = b.AddComponent<Image>();
-            band.color = new Color(0f, 0f, 0f, 0.55f);
-            band.raycastTarget = false;
-            _bannerSub = UISkin.LabelAt(b.transform, "", 18, FontStyle.Bold, TextAnchor.MiddleCenter, UISkin.GoldDim,
-                new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -14f), new Vector2(1060f, 26f));
-            _bannerTitle = UISkin.LabelAt(b.transform, "", 58, FontStyle.Normal, TextAnchor.MiddleCenter, Color.white,
-                new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0f, 12f), new Vector2(1060f, 80f));
-            UISkin.AsTitle(_bannerTitle);
-            _bannerTitle.fontSize = 58;
-            _bannerTitle.horizontalOverflow = HorizontalWrapMode.Overflow;
-            _bannerTodo = UISkin.LabelAt(b.transform, "", 22, FontStyle.Bold, TextAnchor.MiddleCenter, new Color(1f, 0.93f, 0.7f),
-                new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 18f), new Vector2(1060f, 56f));
-            b.SetActive(false);
+            // crisis countdown (flat NOMARA style, no accent line; appears prominently at center -> lerps to top-center)
+            Image cdPanel = UISkin.Panel("CrisisCountdownBar", cgo.transform, "panel_dark", Color.white, raycast: false);
+            _countdownRect = UISkin.Rect(cdPanel.gameObject, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 0.5f),
+                new Vector2(0f, CountdownRestTopY - CountdownHeight * 0.5f), new Vector2(CountdownWidth, CountdownHeight));
+            _countdownRoot = cdPanel.gameObject;
+            _countdownGroup = _countdownRoot.AddComponent<CanvasGroup>();
 
-            // crisis countdown
-            _countdown = UISkin.LabelAt(cgo.transform, "", 30, FontStyle.Bold, TextAnchor.MiddleCenter, new Color(1f, 0.55f, 0.4f),
-                new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -325f), new Vector2(1200f, 80f));
-            _countdown.horizontalOverflow = HorizontalWrapMode.Overflow;
-            _countdown.gameObject.SetActive(false);
+            _countdown = UISkin.LabelAt(_countdownRoot.transform, "", 22, FontStyle.Normal, TextAnchor.MiddleLeft, new Color(1f, 0.82f, 0.45f),
+                new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(22f, -10f), new Vector2(490f, 30f));
+            UISkin.AsTitle(_countdown);
+            _countdown.fontSize = 22;
+            _countdownTip = UISkin.LabelAt(_countdownRoot.transform, "", 15, FontStyle.Normal, TextAnchor.MiddleLeft, new Color(0.96f, 0.94f, 0.88f),
+                new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(22f, -42f), new Vector2(490f, 24f));
+
+            Button hideCountdownBtn = UISkin.Button(_countdownRoot.transform, "Gizle ✕", new Vector2(-14f, 0f), new Vector2(82f, 30f), () =>
+            {
+                _crisisDismissedThisWave = true;
+            }, fontSize: 13, anchor: new Vector2(1f, 0.5f));
+            ((RectTransform)hideCountdownBtn.transform).pivot = new Vector2(1f, 0.5f);
+            _countdownRoot.SetActive(false);
+
+            // readable restore pill shown when the player dismisses the current crisis bar
+            _countdownShowBtn = UISkin.Button(cgo.transform, "Kriz Uyarısı · Göster", new Vector2(0f, -64f), new Vector2(270f, 30f), () =>
+            {
+                _crisisDismissedThisWave = false;
+                HideCrisisWarning = false;
+                _countdownAnimElapsed = IntroFadeTime + CenterHoldTime + LerpTravelTime;
+            }, fontSize: 13, anchor: new Vector2(0.5f, 1f));
+            ((RectTransform)_countdownShowBtn.transform).pivot = new Vector2(0.5f, 1f);
+            _countdownShowBtn.gameObject.SetActive(false);
 
             for (int i = 0; i < MaxArrows; i++) _arrows.Add(MakeArrow(cgo.transform, i));
         }
@@ -201,7 +239,7 @@ namespace RTS.Gameplay
         private AlertRow MakeAlertRow()
         {
             GameObject go = UISkin.Node("Alert", _root);
-            UISkin.Rect(go, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 1f), Vector2.zero, new Vector2(420f, 44f));
+            UISkin.Rect(go, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(-440f, -70f), new Vector2(420f, 44f));
             Image bg = UISkin.Panel("Bg", go.transform, "panel_dark", Color.white, raycast: true);
             UISkin.Rect(bg.gameObject, Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, Vector2.zero);
             Button btn = bg.gameObject.AddComponent<Button>();
@@ -302,11 +340,14 @@ namespace RTS.Gameplay
             _cooldowns.Clear();
             _lastFood = -1f;
             _foodSlope = 0f;
-            _bannerTimer = 0f;
+            _crisisDismissedThisWave = false;
+            _countdownAnimElapsed = 0f;
+            for (int i = 0; i < _eventCards.Count; i++) if (_eventCards[i].Go != null) Destroy(_eventCards[i].Go);
+            _eventCards.Clear();
             for (int i = 0; i < _alerts.Count; i++) if (_alerts[i].Go != null) Destroy(_alerts[i].Go);
             _alerts.Clear();
-            if (_bannerGroup != null) _bannerGroup.gameObject.SetActive(false);
-            if (_countdown != null) _countdown.gameObject.SetActive(false);
+            if (_countdownRoot != null) _countdownRoot.SetActive(false);
+            if (_countdownShowBtn != null) _countdownShowBtn.gameObject.SetActive(false);
         }
 
         // ---------------------------------------------------------------- seasons
@@ -363,63 +404,241 @@ namespace RTS.Gameplay
                 _lastPhase = (int)cur;
                 Color pc = PhaseColor(cur);
                 bool crisis = cur == ClimatePhase.Drought || cur == ClimatePhase.WinterFreeze || cur == ClimatePhase.Flood;
-                ShowBanner(crisis ? "KRİZ" : "YENİ MEVSİM", PhaseName(cur), PhaseTodo(cur, c.PermanentWaterTier), pc);
+                ShowLeftAlert(crisis ? "KRİZ" : "YENİ MEVSİM", PhaseName(cur), PhaseTodo(cur, c.PermanentWaterTier), pc);
                 if (!first) Flash(pc);
             }
 
-            // countdown before a crisis
+            // countdown before a crisis (appears prominently at center -> lerps up under top bar; per-crisis dismissible)
             bool warn = c.EarlyWarningActive;
-            bool showCount = warn && c.PhaseTimeRemaining > 0.2f;
-            if (warn && !_lastWarning && RTSAudioManager.Instance != null) RTSAudioManager.Instance.PlayEventHorn();
+            bool hasCount = warn && c.PhaseTimeRemaining > 0.2f;
+            if (warn && !_lastWarning)
+            {
+                _crisisDismissedThisWave = false;
+                _countdownAnimElapsed = 0f;
+                if (RTSAudioManager.Instance != null) RTSAudioManager.Instance.PlayEventHorn();
+            }
+            if (!warn) _crisisDismissedThisWave = false;
             _lastWarning = warn;
-            if (_countdown.gameObject.activeSelf != showCount) _countdown.gameObject.SetActive(showCount);
-            if (showCount)
+
+            bool hiddenNow = HideCrisisWarning || _crisisDismissedThisWave;
+            bool showBar = hasCount && !hiddenNow;
+            bool showRestore = hasCount && hiddenNow;
+            if (_countdownRoot != null && _countdownRoot.activeSelf != showBar) _countdownRoot.SetActive(showBar);
+            if (_countdownShowBtn != null && _countdownShowBtn.gameObject.activeSelf != showRestore) _countdownShowBtn.gameObject.SetActive(showRestore);
+
+            if (hasCount)
             {
                 bool finalFlood = next == ClimatePhase.Flood && c.PermanentWaterTier >= 2;
                 string what = finalFlood ? "BÜYÜK SON SEL" : PhaseName(next);
-                string todo = finalFlood ? "Taç Kalesi'ne göç et [R]" : PhaseTodo(next, c.PermanentWaterTier + 1);
-                float pulse = 0.75f + 0.25f * Mathf.Sin(Time.unscaledTime * 8f);
-                Color col = Color.Lerp(PhaseColor(next), new Color(1f, 0.45f, 0.3f), 0.35f);
-                col.a = pulse;
-                _countdown.color = col;
-                _countdown.text = $"<size=34>{what} {Mathf.CeilToInt(c.PhaseTimeRemaining)} sn içinde!</size>\n<size=20><color=#FFF1C8>{todo}</color></size>";
+                int secs = Mathf.CeilToInt(c.PhaseTimeRemaining);
+                Color col = Color.Lerp(PhaseColor(next), Color.white, 0.28f);
+                col.a = 1f;
+
+                if (showBar)
+                {
+                    string todo = finalFlood ? "Taç Kalesi'ne göç et [R]" : PhaseTodo(next, c.PermanentWaterTier + 1);
+                    _countdown.color = col;
+                    _countdown.text = $"{what} — {secs} sn içinde!";
+                    if (_countdownTip != null) _countdownTip.text = todo;
+
+                    _countdownAnimElapsed += Time.unscaledDeltaTime;
+                    UpdateCountdownMotion();
+                }
+                else if (showRestore && _countdownShowBtn != null)
+                {
+                    UISkin.SetButtonLabel(_countdownShowBtn, $"{what} ({secs} sn)  ·  Göster");
+                }
             }
         }
 
-        private void ShowBanner(string sub, string title, string todo, Color color)
+        private void UpdateCountdownMotion()
         {
-            if (_bannerGroup == null) return;
-            _bannerSub.text = sub;
-            _bannerTitle.text = title;
-            _bannerTitle.color = Color.Lerp(color, Color.white, 0.35f);
-            _bannerTodo.text = todo;
-            _bannerTimer = BannerDuration;
-            _bannerGroup.gameObject.SetActive(true);
+            if (_countdownRect == null || _root == null) return;
+            float h = _root.rect.height > 10f ? _root.rect.height : 1080f;
+            Vector2 centerPos = new Vector2(0f, -h * 0.42f);
+            Vector2 restPos = new Vector2(0f, CountdownRestTopY - CountdownHeight * 0.5f);
+
+            float t = _countdownAnimElapsed;
+            if (t < IntroFadeTime)
+            {
+                float u = Mathf.Clamp01(t / IntroFadeTime);
+                float ease = 1f - (1f - u) * (1f - u) * (1f - u);
+                _countdownRect.anchoredPosition = centerPos;
+                _countdownRect.localScale = Vector3.one * Mathf.Lerp(1.24f, 1.14f, ease);
+                if (_countdownGroup != null) _countdownGroup.alpha = u;
+            }
+            else if (t < IntroFadeTime + CenterHoldTime)
+            {
+                _countdownRect.anchoredPosition = centerPos;
+                _countdownRect.localScale = Vector3.one * 1.14f;
+                if (_countdownGroup != null) _countdownGroup.alpha = 1f;
+            }
+            else if (t < IntroFadeTime + CenterHoldTime + LerpTravelTime)
+            {
+                float u = Mathf.Clamp01((t - IntroFadeTime - CenterHoldTime) / LerpTravelTime);
+                float ease = u < 0.5f ? 4f * u * u * u : 1f - Mathf.Pow(-2f * u + 2f, 3f) * 0.5f;
+                _countdownRect.anchoredPosition = Vector2.Lerp(centerPos, restPos, ease);
+                _countdownRect.localScale = Vector3.one * Mathf.Lerp(1.14f, 1f, ease);
+                if (_countdownGroup != null) _countdownGroup.alpha = 1f;
+            }
+            else
+            {
+                _countdownRect.anchoredPosition = restPos;
+                _countdownRect.localScale = Vector3.one;
+                if (_countdownGroup != null) _countdownGroup.alpha = 1f;
+            }
+        }
+
+        /// <summary>Spawns a stacked alert card: appears at center so it can't be missed, lerps smoothly to top-left stack, stays 30s.</summary>
+        public void ShowLeftAlert(string sub, string title, string todo, Color color)
+        {
+            if (_root == null) return;
+
+            while (_eventCards.Count >= MaxEventCards)
+            {
+                EventCard oldest = _eventCards[_eventCards.Count - 1];
+                if (oldest.Go != null) Destroy(oldest.Go);
+                _eventCards.RemoveAt(_eventCards.Count - 1);
+            }
+
+            Color accent = new Color(color.r, color.g, color.b, 1f);
+            GameObject b = UISkin.Node("SeasonAlertCard", _root);
+            float w = _root.rect.width > 10f ? _root.rect.width : 1920f;
+            float h = _root.rect.height > 10f ? _root.rect.height : 1080f;
+            Vector2 startCenter = new Vector2(w * 0.5f, -h * 0.42f);
+
+            RectTransform rt = UISkin.Rect(b, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0.5f, 0.5f),
+                startCenter, new Vector2(BannerWidth, BannerHeight));
+            rt.localScale = Vector3.one * 1.18f;
+            CanvasGroup cg = b.AddComponent<CanvasGroup>();
+            cg.blocksRaycasts = true;
+            cg.interactable = true;
+            cg.alpha = 0f;
+
+            Image band = UISkin.Panel("Bg", b.transform, "panel_dark", Color.white, raycast: false);
+            UISkin.Rect(band.gameObject, Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, Vector2.zero);
+
+            Text subTxt = UISkin.LabelAt(b.transform, sub, 13, FontStyle.Bold, TextAnchor.MiddleLeft, Color.Lerp(accent, Color.white, 0.35f),
+                new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(20f, -12f), new Vector2(340f, 20f));
+            Text titleTxt = UISkin.LabelAt(b.transform, title, 28, FontStyle.Normal, TextAnchor.MiddleLeft, Color.Lerp(accent, Color.white, 0.55f),
+                new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(20f, -32f), new Vector2(360f, 34f));
+            titleTxt.font = UISkin.PickFont(System.Text.RegularExpressions.Regex.Replace(title ?? "", "<[^>]*>", ""), true);
+            titleTxt.fontSize = 28;
+            Text todoTxt = UISkin.LabelAt(b.transform, todo, 15, FontStyle.Normal, TextAnchor.UpperLeft, new Color(0.94f, 0.91f, 0.85f),
+                new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(20f, -68f), new Vector2(420f, 42f));
+            todoTxt.lineSpacing = 1.12f;
+
+            EventCard card = new EventCard
+            {
+                Go = b,
+                Rect = rt,
+                Group = cg,
+                Timer = BannerDuration,
+                CurrentPos = startCenter
+            };
+
+            Button dismissBtn = UISkin.Button(b.transform, "Gizle ✕", new Vector2(-12f, -12f), new Vector2(74f, 26f), () =>
+            {
+                if (card.Go != null) Destroy(card.Go);
+                _eventCards.Remove(card);
+            }, fontSize: 12, anchor: new Vector2(1f, 1f));
+            ((RectTransform)dismissBtn.transform).pivot = new Vector2(1f, 1f);
+
+            _eventCards.Insert(0, card);
         }
 
         private void Flash(Color c)
         {
             _flashColor = c;
-            _flashTimer = 1.4f;
+            _flashTimer = 1.1f;
             _flash.gameObject.SetActive(true);
         }
 
         private void UpdateBanner()
         {
-            if (_bannerTimer > 0f)
+            float dt = Time.unscaledDeltaTime;
+            float w = _root != null && _root.rect.width > 10f ? _root.rect.width : 1920f;
+            float h = _root != null && _root.rect.height > 10f ? _root.rect.height : 1080f;
+            const float fadeOut = 0.55f;
+
+            // Count center-phase cards so simultaneous events don't overlap at center either
+            int centerSlot = 0;
+            int dockedSlot = 0;
+            for (int i = 0; i < _eventCards.Count; i++)
             {
-                _bannerTimer -= Time.unscaledDeltaTime;
-                float t = BannerDuration - _bannerTimer;
-                float a = t < 0.35f ? t / 0.35f : _bannerTimer < 0.8f ? _bannerTimer / 0.8f : 1f;
-                _bannerGroup.alpha = Mathf.Clamp01(a);
-                _bannerGroup.transform.localScale = Vector3.one * Mathf.Lerp(1.12f, 1f, Mathf.Clamp01(t / 0.35f));
-                if (_bannerTimer <= 0f) _bannerGroup.gameObject.SetActive(false);
+                EventCard card = _eventCards[i];
+                if (card.Go == null) continue;
+                card.Timer -= dt;
+                if (card.Timer <= 0f)
+                {
+                    Destroy(card.Go);
+                    _eventCards.RemoveAt(i);
+                    i--;
+                    continue;
+                }
+
+                float elapsed = BannerDuration - card.Timer;
+                bool inCenter = elapsed < IntroFadeTime + CenterHoldTime;
+                int myCenterIdx = inCenter ? centerSlot++ : 0;
+                int myDockIdx = dockedSlot++;
+
+                Vector2 centerPos = new Vector2(w * 0.5f, -h * 0.42f - myCenterIdx * (BannerHeight + 14f));
+                Vector2 restPos = new Vector2(BannerRestLeftX + BannerWidth * 0.5f,
+                    BannerRestTopY - BannerHeight * 0.5f - myDockIdx * (BannerHeight + BannerGap));
+                Vector2 exitPos = new Vector2(-BannerWidth * 0.6f, restPos.y);
+
+                Vector2 pos;
+                float scale = 1f;
+                float a = 1f;
+
+                if (elapsed < IntroFadeTime)
+                {
+                    float u = Mathf.Clamp01(elapsed / IntroFadeTime);
+                    float ease = 1f - (1f - u) * (1f - u) * (1f - u);
+                    pos = centerPos;
+                    scale = Mathf.Lerp(1.18f, 1.08f, ease);
+                    a = u;
+                    card.CurrentPos = pos;
+                }
+                else if (elapsed < IntroFadeTime + CenterHoldTime)
+                {
+                    pos = Vector2.Lerp(card.CurrentPos, centerPos, Mathf.Clamp01(dt * 14f));
+                    scale = 1.08f;
+                    card.CurrentPos = pos;
+                }
+                else if (elapsed < IntroFadeTime + CenterHoldTime + LerpTravelTime)
+                {
+                    float u = Mathf.Clamp01((elapsed - IntroFadeTime - CenterHoldTime) / LerpTravelTime);
+                    float ease = u < 0.5f ? 4f * u * u * u : 1f - Mathf.Pow(-2f * u + 2f, 3f) * 0.5f;
+                    pos = Vector2.Lerp(centerPos, restPos, ease);
+                    scale = Mathf.Lerp(1.08f, 1f, ease);
+                    card.CurrentPos = pos;
+                    card.HasDockedPos = true;
+                }
+                else if (card.Timer < fadeOut)
+                {
+                    float u = 1f - Mathf.Clamp01(card.Timer / fadeOut);
+                    float ease = u * u * u;
+                    pos = Vector2.Lerp(card.CurrentPos, exitPos, ease);
+                    a = 1f - u;
+                }
+                else
+                {
+                    pos = card.HasDockedPos ? Vector2.Lerp(card.CurrentPos, restPos, Mathf.Clamp01(dt * 12f)) : restPos;
+                    card.CurrentPos = pos;
+                    card.HasDockedPos = true;
+                }
+
+                card.Group.alpha = Mathf.Clamp01(a);
+                card.Rect.anchoredPosition = pos;
+                card.Rect.localScale = Vector3.one * scale;
             }
+
             if (_flashTimer > 0f)
             {
-                _flashTimer -= Time.unscaledDeltaTime;
+                _flashTimer -= dt;
                 Color c = _flashColor;
-                c.a = 0.28f * Mathf.Clamp01(_flashTimer / 1.4f);
+                c.a = 0.16f * Mathf.Clamp01(_flashTimer / 1.1f);
                 _flash.color = c;
                 if (_flashTimer <= 0f) _flash.gameObject.SetActive(false);
             }
@@ -441,7 +660,7 @@ namespace RTS.Gameplay
                     string reward = sub == (int)SubEventType.MuffaloMigration ? "Erzak + Altın"
                                   : sub == (int)SubEventType.FrozenCaravan ? "Altın + Odun"
                                   : "Odun + Altın";
-                    ShowBanner("BONUS OLAY", name, $"Askerlerini işaretli halkaya gönder, bedava {reward}! (ok işaretine tıkla)",
+                    ShowLeftAlert("BONUS OLAY", name, $"Askerlerini işaretli halkaya gönder, bedava {reward}! (ok işaretine tıkla)",
                                new Color(1f, 0.85f, 0.35f));
                     if (RTSAudioManager.Instance != null) RTSAudioManager.Instance.PlayEventHorn();
                 }
@@ -700,6 +919,11 @@ namespace RTS.Gameplay
         private void UpdateAlerts()
         {
             float now = Time.unscaledTime;
+            int dockedCount = 0;
+            for (int c = 0; c < _eventCards.Count; c++)
+                if (_eventCards[c].Go != null && (BannerDuration - _eventCards[c].Timer) > IntroFadeTime + CenterHoldTime)
+                    dockedCount++;
+            float baseTopY = BannerRestTopY - dockedCount * (BannerHeight + BannerGap);
             for (int i = _alerts.Count - 1; i >= 0; i--)
             {
                 AlertRow r = _alerts[i];
@@ -711,8 +935,10 @@ namespace RTS.Gameplay
                     continue;
                 }
                 RectTransform rt = (RectTransform)r.Go.transform;
-                Vector2 want = new Vector2(14f, 170f - i * 50f);
-                rt.anchoredPosition = Vector2.Lerp(rt.anchoredPosition == Vector2.zero ? want + new Vector2(-40f, 0f) : rt.anchoredPosition, want, 0.25f);
+                Vector2 want = new Vector2(14f, baseTopY - i * 50f);
+                Vector2 cur = rt.anchoredPosition;
+                if (cur.x < -300f) cur = new Vector2(-40f, want.y);
+                rt.anchoredPosition = Vector2.Lerp(cur, want, 0.25f);
                 CanvasGroup g = r.Go.GetComponent<CanvasGroup>();
                 if (g == null) g = r.Go.AddComponent<CanvasGroup>();
                 g.alpha = age > AlertLife - 1f ? AlertLife - age : Mathf.Clamp01(age / 0.2f);

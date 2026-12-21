@@ -405,7 +405,6 @@ namespace RTS.Gameplay
 
             InitializeServerMatch();
             MatchStarted.Value = true;
-            ServerNotice("Maç başladı! İyi şanslar.", false);
         }
 
         private void OnClientDisconnected(ulong clientId)

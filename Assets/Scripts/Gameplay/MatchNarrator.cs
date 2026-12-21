@@ -486,8 +486,8 @@ namespace RTS.Gameplay
             if (phase != _lastPhase)
             {
                 _lastPhase = phase;
-                PhaseText((ClimatePhase)phase, out string t, out string b, out Color bg);
-                ShowBanner(t, b, bg);
+                PhaseText((ClimatePhase)phase, out string t, out _, out _);
+                // Season alerts are shown exclusively by GameplayAlertsUI (left slide-in card) so they never duplicate.
                 Push($"ph_{phase}", $"<color=#FFC850>Mevsim değişti:</color> {t}");
             }
 

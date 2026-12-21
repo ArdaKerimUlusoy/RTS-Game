@@ -92,7 +92,7 @@ namespace RTS.Gameplay
             GameObject ring = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
             ring.name = name;
             ring.transform.SetParent(transform, false);
-            ring.transform.localScale = new Vector3(3.2f, 0.06f, 3.2f);
+            ring.transform.localScale = new Vector3(3.2f, 0.015f, 3.2f);
             Collider col = ring.GetComponent<Collider>();
             if (col != null) Destroy(col);
             Renderer r = ring.GetComponent<Renderer>();
@@ -296,8 +296,8 @@ namespace RTS.Gameplay
                     used++;
                     SetCurvedLine(lr, from, to, Mathf.Clamp(Vector3.Distance(from, to) * 0.08f, 0.5f, 1.4f));
                     ring.gameObject.SetActive(true);
-                    ring.position = new Vector3(to.x, to.y - 0.4f, to.z);
-                    ring.localScale = new Vector3(pulseScale, 0.06f, pulseScale);
+                    ring.position = new Vector3(to.x, to.y - 0.21f, to.z);
+                    ring.localScale = new Vector3(pulseScale, 0.015f, pulseScale);
                 }
                 HideArmyVectorsFrom(team, used);
 

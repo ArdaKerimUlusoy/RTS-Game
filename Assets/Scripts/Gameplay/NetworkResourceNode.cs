@@ -77,6 +77,14 @@ namespace RTS.Gameplay
             IsShoreBoomNode.OnValueChanged += (_, __) => RefreshVisuals();
             YieldMultiplier.OnValueChanged += (_, __) => RefreshVisuals();
 
+            if (RingRenderer != null)
+            {
+                // Lowest ground indicator layer [0.025..0.055] so unit indicators above never z-fight with it.
+                Transform rt = RingRenderer.transform;
+                rt.localPosition = new Vector3(rt.localPosition.x, 0.04f, rt.localPosition.z);
+                rt.localScale = new Vector3(rt.localScale.x, 0.015f, rt.localScale.z);
+            }
+
             _lastOutpostVisible = HasOutpost.Value;
             RefreshVisuals();
             TweenJuice.PlayPopIn(gameObject, 0.45f);

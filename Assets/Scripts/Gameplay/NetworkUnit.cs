@@ -287,9 +287,34 @@ namespace RTS.Gameplay
             IsFloodMired.OnValueChanged += (_, __) => RefreshOverheadLabel();
             Health.OnValueChanged += OnHealthChanged;
 
+            ApplyIndicatorHeights();
             RefreshVisuals();
             UpdateHealthBar();
             TweenJuice.PlayPopIn(gameObject, 0.34f);
+        }
+
+        /// <summary>
+        /// Keeps unit ground rings strictly above resource TerritoryRings (top y=0.055) and separated from each other
+        /// with a small per-unit micro-offset so overlapping units never z-fight.
+        /// </summary>
+        private void ApplyIndicatorHeights()
+        {
+            float unitJitter = (NetworkObjectId % 16UL) * 0.002f; // 0..0.030m
+            if (ScoutRadarRing != null)
+            {
+                Vector3 p = ScoutRadarRing.localPosition;
+                Vector3 s = ScoutRadarRing.localScale;
+                ScoutRadarRing.localPosition = new Vector3(p.x, 0.15f + unitJitter, p.z);
+                ScoutRadarRing.localScale = new Vector3(s.x, 0.012f, s.z);
+            }
+            if (SelectionRing != null)
+            {
+                Transform st = SelectionRing.transform;
+                Vector3 p = st.localPosition;
+                Vector3 s = st.localScale;
+                st.localPosition = new Vector3(p.x, 0.26f + unitJitter, p.z);
+                st.localScale = new Vector3(s.x, 0.015f, s.z);
+            }
         }
 
         private void EnableAgentOnNavMesh(Vector3 desiredPos)

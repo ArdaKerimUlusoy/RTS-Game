@@ -352,7 +352,7 @@ namespace RTS.Gameplay
             Collider c = disc.GetComponent<Collider>();
             if (c != null) Destroy(c);
             disc.transform.SetParent(transform, false);
-            disc.transform.localPosition = new Vector3(0f, 0.07f, 0f);
+            disc.transform.localPosition = new Vector3(0f, 0.22f, 0f);
             disc.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
             _footDiscR = disc.GetComponent<Renderer>();
             _footDiscR.sharedMaterial = BattleVFX.Instance.SoftDiscMaterial;
@@ -375,8 +375,8 @@ namespace RTS.Gameplay
             _wallArc.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             _wallArc.receiveShadows = false;
             _wallArc.widthCurve = new AnimationCurve(new Keyframe(0f, 0.3f), new Keyframe(0.5f, 1f), new Keyframe(1f, 0.3f));
-            // Lay the line flat on the ground (TransformZ alignment => face up)
-            go.transform.localPosition = new Vector3(0f, 0.18f, 0f);
+            // Lay the line flat on the ground (TransformZ alignment => face up), cleanly above unit rings
+            go.transform.localPosition = new Vector3(0f, 0.36f, 0f);
             go.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
             for (int i = 0; i < WallArcPoints; i++)
             {
